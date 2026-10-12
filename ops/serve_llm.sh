@@ -8,7 +8,10 @@ if [[ "$LLM_TEXT_ONLY" == "1" ]]; then
   extra+=(--limit-mm-per-prompt '{"image":0}')
 fi
 
-echo "GPU=$HIP_VISIBLE_DEVICES model=$LLM_MODEL name=$LLM_NAME port=$LLM_PORT max_len=$LLM_MAX_LEN util=$LLM_GPU_UTIL"
+# LLM_COMPILE_ARGS (ops/env.sh): compile / graph flags, word-split on purpose.
+read -r -a compile_args <<< "$LLM_COMPILE_ARGS"
+
+echo "GPU=$HIP_VISIBLE_DEVICES model=$LLM_MODEL name=$LLM_NAME port=$LLM_PORT max_len=$LLM_MAX_LEN util=$LLM_GPU_UTIL compile=[$LLM_COMPILE_ARGS]"
 exec vllm serve "$LLM_MODEL" \
   --served-model-name "$LLM_NAME" \
   --host 127.0.0.1 \
@@ -18,7 +21,7 @@ exec vllm serve "$LLM_MODEL" \
   --max-model-len "$LLM_MAX_LEN" \
   --max-num-seqs "$LLM_MAX_SEQS" \
   --gpu-memory-utilization "$LLM_GPU_UTIL" \
-  --enforce-eager \
+  "${compile_args[@]}" \
   --enable-auto-tool-choice \
   --tool-call-parser gemma4 \
   --reasoning-parser gemma4 \

@@ -1,5 +1,4 @@
 import asyncio
-import json
 from typing import AsyncGenerator, List, Optional
 from uuid import uuid4
 
@@ -11,11 +10,15 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from api.routers._chat_shared import (
+    SSE_HEADERS,
     ChatMessage,
     SuccessResponse,
     extract_chat_messages,
     get_source_or_404,
     get_verified_source_session,
+    sse_chat_turn,
+    sse_error_event,
+    sse_event,
 )
 from open_notebook.database.repository import ensure_record_id, repo_query
 from open_notebook.domain.notebook import ChatSession
@@ -24,10 +27,7 @@ from open_notebook.exceptions import (
     OpenNotebookError,
 )
 from open_notebook.graphs.source_chat import source_chat_graph as source_chat_graph
-from open_notebook.utils.graph_utils import (
-    get_session_message_count,
-    invoke_chat_turn,
-)
+from open_notebook.utils.graph_utils import get_session_message_count
 
 router = APIRouter()
 
@@ -373,35 +373,37 @@ async def stream_source_chat_response(
 
         # Send user message event
         user_event = {"type": "user_message", "content": message, "timestamp": None}
-        yield f"data: {json.dumps(user_event)}\n\n"
+        yield sse_event(user_event)
 
-        # Run the synchronous LangGraph invoke in a thread so it doesn't block the
-        # event loop. While blocked, even the already-yielded SSE events can't
-        # flush and every other request stalls until the LLM finishes. Mirrors the
-        # get_state() calls above.
-        # invoke_chat_turn also drops the question from the checkpoint when the
-        # turn fails, so a retry doesn't add it twice.
-        result = await asyncio.to_thread(
-            invoke_chat_turn,
+        # Run the synchronous LangGraph turn in a thread (SqliteSaver is sync)
+        # and forward each token as an ai_message delta. A failed turn drops
+        # the question from the checkpoint, so a retry doesn't add it twice.
+        result: dict = {}
+        streamed = False
+        async for kind, value in sse_chat_turn(
             source_chat_graph,
             state_values,
             RunnableConfig(
                 configurable={"thread_id": session_id, "model_id": model_override}
             ),
             user_message,
-        )
+        ):
+            if kind == "token":
+                streamed = True
+                yield sse_event(
+                    {"type": "ai_message", "content": value, "timestamp": None}
+                )
+            else:
+                result = value or {}
 
-        # Stream this turn's AI response. result["messages"] is the full
-        # checkpointed history, so only the last message is new.
-        if result.get("messages"):
+        # Model didn't stream tokens: send this turn's answer in one event.
+        # result["messages"] is the full history, so only the last one is new.
+        if not streamed and result.get("messages"):
             msg = result["messages"][-1]
             if getattr(msg, "type", None) == "ai":
-                ai_event = {
-                    "type": "ai_message",
-                    "content": msg.content if hasattr(msg, "content") else str(msg),
-                    "timestamp": None,
-                }
-                yield f"data: {json.dumps(ai_event)}\n\n"
+                yield sse_event(
+                    {"type": "ai_message", "content": msg.content, "timestamp": None}
+                )
 
         # Stream context indicators
         if "context_indicators" in result:
@@ -409,24 +411,14 @@ async def stream_source_chat_response(
                 "type": "context_indicators",
                 "data": result["context_indicators"],
             }
-            yield f"data: {json.dumps(context_event)}\n\n"
+            yield sse_event(context_event)
 
         # Send completion signal
         completion_event = {"type": "complete"}
-        yield f"data: {json.dumps(completion_event)}\n\n"
+        yield sse_event(completion_event)
 
     except Exception as e:
-        from open_notebook.utils.error_classifier import classify_error
-
-        # Typed errors already carry a user-facing message; only raw provider
-        # exceptions need classifying.
-        if isinstance(e, OpenNotebookError):
-            error_message = str(e)
-        else:
-            _, error_message = classify_error(e)
-        logger.error(f"Error in source chat streaming: {str(e)}")
-        error_event = {"type": "error", "message": error_message}
-        yield f"data: {json.dumps(error_event)}\n\n"
+        yield sse_error_event(e, "source chat")
 
 
 @router.post("/sources/{source_id}/chat/sessions/{session_id}/messages")
@@ -465,11 +457,7 @@ async def send_message_to_source_chat(
                 model_override=model_override,
             ),
             media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
+            headers=SSE_HEADERS,
         )
 
     except HTTPException:

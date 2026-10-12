@@ -1,4 +1,5 @@
 import apiClient from './client'
+import { getAuthToken } from '@/lib/auth-token'
 import {
   NotebookChatSession,
   NotebookChatSessionWithMessages,
@@ -57,6 +58,33 @@ export const chatApi = {
       data
     )
     return response.data
+  },
+
+  // Messaging with token streaming (SSE): `ai_message` deltas, then `complete`
+  // (or `error`). Uses fetch + the Next.js /api rewrite, like source chat.
+  sendMessageStream: async (data: SendNotebookChatMessageRequest) => {
+    const token = getAuthToken()
+    const response = await fetch('/api/chat/execute/stream', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token && { 'Authorization': `Bearer ${token}` })
+      },
+      body: JSON.stringify(data)
+    })
+    if (!response.ok) {
+      let detail: string | undefined
+      try {
+        detail = (await response.json())?.detail
+      } catch {
+        // non-JSON error body
+      }
+      throw new Error(detail || `HTTP error! status: ${response.status}`)
+    }
+    if (!response.body) {
+      throw new Error('No response body')
+    }
+    return response.body
   },
 
   buildContext: async (data: BuildContextRequest) => {

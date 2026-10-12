@@ -16,6 +16,7 @@ from open_notebook.domain.notebook import Notebook
 from open_notebook.exceptions import IncompleteGenerationError, OpenNotebookError
 from open_notebook.utils import clean_thinking_content
 from open_notebook.utils.error_classifier import classify_error
+from open_notebook.utils.graph_utils import with_token_streaming
 from open_notebook.utils.text_utils import extract_text_content
 
 
@@ -70,7 +71,7 @@ def call_model_with_messages(state: ThreadState, config: RunnableConfig) -> dict
                 )
             )
 
-        ai_message = model.invoke(payload)
+        ai_message = with_token_streaming(model).invoke(payload, config=config)
 
         # Clean thinking content from AI response (e.g., <think>...</think> tags)
         content = extract_text_content(ai_message.content)

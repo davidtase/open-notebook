@@ -15,6 +15,12 @@ export LLM_MAX_LEN="${LLM_MAX_LEN:-65536}"
 export LLM_MAX_SEQS="${LLM_MAX_SEQS:-8}"
 export LLM_GPU_UTIL="${LLM_GPU_UTIL:-0.92}"
 export LLM_TEXT_ONLY="${LLM_TEXT_ONLY:-1}"     # 1 = no image inputs (saves VRAM)
+# vLLM compile / graph flags. Default = HIP graphs for decode, no inductor (F0f spike 2026-10-12,
+# 300 out tok, prompt 35/4k/20k): eager 18.2/18.2/18.1 tok/s -> FULL_DECODE_ONLY 73.8/68.0/56.9,
+# greedy text identical, graphs 0.18 GiB, KV 199k tok (eager 204k), start ~4 min (same).
+# Inductor (LLM_COMPILE_ARGS="") 79.6/74.3/61.9 but GELU fallback changes text, KV 189k, start ~5 min.
+# Fallback = "--enforce-eager" (old behavior). Set-but-empty = vLLM default (inductor + graphs).
+export LLM_COMPILE_ARGS="${LLM_COMPILE_ARGS--cc.mode=none -cc.cudagraph_mode=FULL_DECODE_ONLY}"
 
 # Embeddings (CPU)
 export EMBED_MODEL="${EMBED_MODEL:-Qwen/Qwen3-Embedding-0.6B}"

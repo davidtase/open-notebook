@@ -20,6 +20,7 @@ from open_notebook.utils.context_builder import (
     format_source_context,
 )
 from open_notebook.utils.error_classifier import classify_error
+from open_notebook.utils.graph_utils import with_token_streaming
 from open_notebook.utils.text_utils import extract_text_content
 
 
@@ -189,7 +190,7 @@ def _call_model_with_source_context_inner(
             )
         )
 
-    ai_message = model.invoke(payload)
+    ai_message = with_token_streaming(model).invoke(payload, config=config)
 
     # Clean thinking content from AI response (e.g., <think>...</think> tags)
     content = extract_text_content(ai_message.content)

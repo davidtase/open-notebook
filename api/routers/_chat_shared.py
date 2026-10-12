@@ -12,13 +12,33 @@ Behavior notes:
   them to the same status codes and messages as before.
 """
 
-from typing import Any, Iterable, List, Optional, Tuple
+import asyncio
+import json
+from typing import Any, AsyncGenerator, Iterable, List, Optional, Tuple
 
 from fastapi import HTTPException
+from langchain_core.messages import BaseMessage
+from langchain_core.runnables import RunnableConfig
+from loguru import logger
 from pydantic import BaseModel, Field
 
 from open_notebook.database.repository import ensure_record_id, repo_query
 from open_notebook.domain.notebook import ChatSession, Source
+from open_notebook.exceptions import OpenNotebookError
+from open_notebook.utils.error_classifier import classify_error
+from open_notebook.utils.graph_utils import stream_chat_turn
+
+# "no-transform" stops gzip in the Next.js /api rewrite (and other proxies)
+# from buffering the whole stream before the browser sees any event.
+SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+# Turns whose client went away keep running to the end (checkpoint saved);
+# hold a reference so the bridging task isn't garbage-collected meanwhile.
+_running_turns: set[asyncio.Task] = set()
 
 
 # Shared response models
@@ -92,3 +112,50 @@ def extract_chat_messages(raw_messages: Iterable[Any]) -> List[ChatMessage]:
             )
         )
     return messages
+
+
+def sse_event(event: dict) -> str:
+    """Format one Server-Sent Event line."""
+    return f"data: {json.dumps(event)}\n\n"
+
+
+def sse_error_event(e: Exception, where: str) -> str:
+    """SSE error event with a user-facing message (typed errors keep theirs)."""
+    if isinstance(e, OpenNotebookError):
+        message = str(e)
+    else:
+        _, message = classify_error(e)
+    logger.error(f"Error in {where} streaming: {str(e)}")
+    return sse_event({"type": "error", "message": message})
+
+
+async def sse_chat_turn(
+    graph, state: dict, config: RunnableConfig, user_message: BaseMessage
+) -> AsyncGenerator[Tuple[str, Any], None]:
+    """Run one checkpointed chat turn in a thread, streaming its tokens.
+
+    Yields ``("token", text)`` for each text delta as the model produces it,
+    then ``("done", final_state_values)``. A failed turn raises (after
+    ``stream_chat_turn`` dropped the unanswered question). If the consumer
+    stops early (client disconnect), the turn still runs to the end.
+    """
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
+
+    def on_token(text: str) -> None:
+        loop.call_soon_threadsafe(queue.put_nowait, text)
+
+    task = asyncio.ensure_future(
+        asyncio.to_thread(
+            stream_chat_turn, graph, state, config, user_message, on_token
+        )
+    )
+    _running_turns.add(task)
+    task.add_done_callback(_running_turns.discard)
+    # Runs after every token callback the thread scheduled (FIFO), so the
+    # sentinel is always the last queue item.
+    task.add_done_callback(lambda _t: queue.put_nowait(None))
+
+    while (text := await queue.get()) is not None:
+        yield ("token", text)
+    yield ("done", await task)

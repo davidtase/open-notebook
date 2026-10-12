@@ -1,9 +1,31 @@
 import asyncio
-from typing import Any
+from typing import Any, Callable
 
-from langchain_core.messages import BaseMessage, RemoveMessage
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessageChunk, BaseMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
 from loguru import logger
+
+from open_notebook.utils.text_utils import extract_text_content
+
+
+def with_token_streaming(model: Any) -> Any:
+    """Let LangGraph ``stream_mode="messages"`` see the model's tokens.
+
+    Esperanto's ``to_langchain()`` passes ``streaming=False`` explicitly, and
+    langchain-core treats an explicit False as "never stream", even when a
+    streaming callback handler is attached. Clearing the explicit flag restores
+    the default: a plain ``invoke`` still makes one non-streaming request, and
+    under ``graph.stream(..., stream_mode="messages")`` tokens are streamed.
+    """
+    if (
+        isinstance(model, BaseChatModel)
+        and "streaming" in model.model_fields_set
+        and getattr(model, "streaming", None) is False
+    ):
+        model = model.model_copy()
+        model.model_fields_set.discard("streaming")
+    return model
 
 
 async def get_session_message_count(graph, session_id: str) -> int:
@@ -54,6 +76,35 @@ def invoke_chat_turn(
         # LangGraph accepts a partial state dict at runtime, but its typed
         # signature requires the full state type.
         return graph.invoke(input=state, config=config)
+    except Exception:
+        thread_id = config.get("configurable", {}).get("thread_id")
+        if thread_id:
+            discard_unanswered_message(graph, thread_id, user_message)
+        raise
+
+
+def stream_chat_turn(
+    graph,
+    state: dict,
+    config: RunnableConfig,
+    user_message: BaseMessage,
+    on_token: Callable[[str], None],
+) -> Any:
+    """Run one chat turn, calling ``on_token`` with each streamed text delta.
+
+    Same contract as ``invoke_chat_turn`` (sync, run via asyncio.to_thread;
+    failed turn drops the unanswered question) but uses LangGraph's
+    ``stream_mode="messages"``. Returns the thread's final state values.
+    """
+    try:
+        for chunk, _meta in graph.stream(
+            input=state, config=config, stream_mode="messages"
+        ):
+            if isinstance(chunk, AIMessageChunk):
+                text = extract_text_content(chunk.content)
+                if text:
+                    on_token(text)
+        return graph.get_state(config).values
     except Exception:
         thread_id = config.get("configurable", {}).get("thread_id")
         if thread_id:

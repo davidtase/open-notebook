@@ -1,18 +1,24 @@
 import asyncio
 import traceback
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import StreamingResponse
+from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from loguru import logger
 from pydantic import BaseModel, Field
 
 from api.routers._chat_shared import (
+    SSE_HEADERS,
     ChatMessage,
     SuccessResponse,
     extract_chat_messages,
     get_session_or_404,
+    sse_chat_turn,
+    sse_error_event,
+    sse_event,
 )
 from open_notebook.database.repository import ensure_record_id, repo_query
 from open_notebook.domain.notebook import ChatSession, Notebook
@@ -305,49 +311,77 @@ async def delete_session(session_id: str):
         raise HTTPException(status_code=500, detail=f"Error deleting session: {str(e)}")
 
 
+async def _prepare_chat_turn(
+    request: ExecuteChatRequest,
+) -> Tuple[
+    str,
+    ChatSession,
+    Dict[str, Any],
+    HumanMessage,
+    Optional[str],
+]:
+    """Load session + notebook + checkpointed state and append the question.
+
+    Returns (full_session_id, session, state_values, user_message,
+    model_override). Raises like ``get_session_or_404`` / ``Notebook.get``.
+    """
+    # Verify session exists (normalizes the ID and 404s if missing)
+    full_session_id, session = await get_session_or_404(request.session_id)
+
+    # Fetch notebook linked to this session
+    notebook_query = await repo_query(
+        "SELECT out FROM refers_to WHERE in = $session_id",
+        {"session_id": ensure_record_id(full_session_id)},
+    )
+    notebook = None
+    if notebook_query:
+        notebook = await Notebook.get(notebook_query[0]["out"])
+
+    # Determine model override (per-request override takes precedence over session-level)
+    model_override = (
+        request.model_override
+        if request.model_override is not None
+        else getattr(session, "model_override", None)
+    )
+
+    # Get current state
+    # Use sync get_state() in a thread since SqliteSaver doesn't support async
+    current_state = await asyncio.to_thread(
+        chat_graph.get_state,
+        config=RunnableConfig(configurable={"thread_id": full_session_id}),
+    )
+
+    # Prepare state for execution
+    state_values = current_state.values if current_state else {}
+    state_values["messages"] = state_values.get("messages", [])
+    state_values["context"] = request.context
+    state_values["notebook"] = notebook
+    state_values["model_override"] = model_override
+
+    # Explicit id so a failed turn can remove it from the checkpoint.
+    user_message = HumanMessage(content=request.message, id=str(uuid4()))
+    state_values["messages"].append(user_message)
+
+    return full_session_id, session, state_values, user_message, model_override
+
+
+def _turn_config(full_session_id: str, model_override: Optional[str]) -> RunnableConfig:
+    return RunnableConfig(
+        configurable={"thread_id": full_session_id, "model_id": model_override}
+    )
+
+
 @router.post("/chat/execute", response_model=ExecuteChatResponse)
 async def execute_chat(request: ExecuteChatRequest):
     """Execute a chat request and get AI response."""
     try:
-        # Verify session exists (normalizes the ID and 404s if missing)
-        full_session_id, session = await get_session_or_404(request.session_id)
-
-        # Fetch notebook linked to this session
-        notebook_query = await repo_query(
-            "SELECT out FROM refers_to WHERE in = $session_id",
-            {"session_id": ensure_record_id(full_session_id)},
-        )
-        notebook = None
-        if notebook_query:
-            notebook = await Notebook.get(notebook_query[0]["out"])
-
-        # Determine model override (per-request override takes precedence over session-level)
-        model_override = (
-            request.model_override
-            if request.model_override is not None
-            else getattr(session, "model_override", None)
-        )
-
-        # Get current state
-        # Use sync get_state() in a thread since SqliteSaver doesn't support async
-        current_state = await asyncio.to_thread(
-            chat_graph.get_state,
-            config=RunnableConfig(configurable={"thread_id": full_session_id}),
-        )
-
-        # Prepare state for execution
-        state_values = current_state.values if current_state else {}
-        state_values["messages"] = state_values.get("messages", [])
-        state_values["context"] = request.context
-        state_values["notebook"] = notebook
-        state_values["model_override"] = model_override
-
-        # Add user message to state
-        from langchain_core.messages import HumanMessage
-
-        # Explicit id so a failed turn can remove it from the checkpoint.
-        user_message = HumanMessage(content=request.message, id=str(uuid4()))
-        state_values["messages"].append(user_message)
+        (
+            full_session_id,
+            session,
+            state_values,
+            user_message,
+            model_override,
+        ) = await _prepare_chat_turn(request)
 
         # Execute chat graph in a thread so the synchronous LangGraph invoke
         # (SqliteSaver checkpoints are sync) doesn't block the event loop and
@@ -359,12 +393,7 @@ async def execute_chat(request: ExecuteChatRequest):
             invoke_chat_turn,
             chat_graph,
             state_values,
-            RunnableConfig(
-                configurable={
-                    "thread_id": full_session_id,
-                    "model_id": model_override,
-                }
-            ),
+            _turn_config(full_session_id, model_override),
             user_message,
         )
 
@@ -389,6 +418,76 @@ async def execute_chat(request: ExecuteChatRequest):
             f"  Model override: {request.model_override}\n"
             f"  Traceback:\n{traceback.format_exc()}"
         )
+        raise HTTPException(status_code=500, detail=f"Error executing chat: {str(e)}")
+
+
+async def _stream_chat_events(
+    full_session_id: str,
+    state_values: Dict[str, Any],
+    user_message: HumanMessage,
+    model_override: Optional[str],
+) -> AsyncGenerator[str, None]:
+    """SSE body for /chat/execute/stream: ai_message deltas, then complete."""
+    try:
+        result: Dict[str, Any] = {}
+        streamed = False
+        async for kind, value in sse_chat_turn(
+            chat_graph,
+            state_values,
+            _turn_config(full_session_id, model_override),
+            user_message,
+        ):
+            if kind == "token":
+                streamed = True
+                yield sse_event({"type": "ai_message", "content": value})
+            else:
+                result = value or {}
+
+        # Model didn't stream tokens: send the answer in one event.
+        if not streamed and result.get("messages"):
+            msg = result["messages"][-1]
+            if getattr(msg, "type", None) == "ai":
+                yield sse_event({"type": "ai_message", "content": msg.content})
+
+        yield sse_event({"type": "complete"})
+    except Exception as e:
+        yield sse_error_event(e, "chat")
+
+
+@router.post("/chat/execute/stream")
+async def execute_chat_stream(request: ExecuteChatRequest):
+    """Execute a chat turn, streaming the answer as Server-Sent Events.
+
+    Events: ``{"type": "ai_message", "content": <delta>}`` per token, then
+    ``{"type": "complete"}``; on failure ``{"type": "error", "message": ...}``.
+    """
+    try:
+        (
+            full_session_id,
+            session,
+            state_values,
+            user_message,
+            model_override,
+        ) = await _prepare_chat_turn(request)
+
+        # Update session timestamp
+        await session.save()
+
+        return StreamingResponse(
+            _stream_chat_events(
+                full_session_id, state_values, user_message, model_override
+            ),
+            media_type="text/event-stream",
+            headers=SSE_HEADERS,
+        )
+    except NotFoundError:
+        raise HTTPException(status_code=404, detail="Session not found")
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error starting chat stream: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error executing chat: {str(e)}")
 
 

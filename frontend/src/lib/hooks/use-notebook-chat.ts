@@ -1,11 +1,12 @@
 'use client'
 
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { chatApi } from '@/lib/api/chat'
+import { readSseEvents } from '@/lib/utils/sse'
 import { QUERY_KEYS } from '@/lib/api/query-client'
 import {
   NotebookChatMessage,
@@ -29,6 +30,9 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<NotebookChatMessage[]>([])
   const [isSending, setIsSending] = useState(false)
+  // While a turn streams, local messages (optimistic question + growing
+  // answer) are the truth; a session refetch must not overwrite them.
+  const sendingRef = useRef(false)
   const [tokenCount, setTokenCount] = useState<number>(0)
   const [charCount, setCharCount] = useState<number>(0)
   // Pending model override for when user changes model before a session exists
@@ -57,7 +61,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
 
   // Update messages when current session changes
   useEffect(() => {
-    if (currentSession?.messages) {
+    if (currentSession?.messages && !sendingRef.current) {
       setMessages(currentSession.messages)
     }
   }, [currentSession])
@@ -172,7 +176,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     return response.context
   }, [notebookId, sources, notes, contextSelections])
 
-  // Send message (synchronous, no streaming)
+  // Send message; the answer streams in token by token (SSE)
   const sendMessage = useCallback(async (message: string, modelOverride?: string) => {
     let sessionId = currentSessionId
 
@@ -211,29 +215,63 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     }
     setMessages(prev => [...prev, userMessage])
     setIsSending(true)
+    sendingRef.current = true
 
+    const aiMessageId = `temp-ai-${Date.now()}`
     try {
-      // Build context and send message
+      // Build context and stream the answer
       const context = await buildContext()
-      const response = await chatApi.sendMessage({
+      const stream = await chatApi.sendMessageStream({
         session_id: sessionId,
         message,
         context,
         model_override: modelOverride ?? (currentSession?.model_override ?? undefined)
       })
 
-      // Update messages with API response
-      setMessages(response.messages)
+      let aiContent = ''
+      let completed = false
+      await readSseEvents(stream, (data) => {
+        if (data.type === 'ai_message') {
+          const isFirst = aiContent === ''
+          aiContent += data.content || ''
+          if (!aiContent) return
+          const content = aiContent
+          if (isFirst) {
+            // Create the AI bubble on first content to avoid an empty bubble
+            setMessages(prev => [...prev, {
+              id: aiMessageId,
+              type: 'ai',
+              content,
+              timestamp: new Date().toISOString()
+            }])
+          } else {
+            setMessages(prev =>
+              prev.map(msg => msg.id === aiMessageId ? { ...msg, content } : msg)
+            )
+          }
+        } else if (data.type === 'error') {
+          throw new Error(data.message || 'Stream error')
+        } else if (data.type === 'complete') {
+          completed = true
+        }
+      })
+      if (!completed) {
+        throw new Error('Stream ended before the answer was complete')
+      }
 
-      // Refetch current session to get updated data
-      await refetchCurrentSession()
+      // Replace streamed bubbles with the saved messages (real ids, cleaned content)
+      const { data: saved } = await refetchCurrentSession()
+      if (saved?.messages) {
+        setMessages(saved.messages)
+      }
     } catch (err: unknown) {
       const error = err as { response?: { data?: { detail?: string } }, message?: string };
       console.error('Error sending message:', error)
       toast.error(getApiErrorMessage(error.response?.data?.detail || error.message, (key) => t(key), 'apiErrors.failedToSendMessage'))
-      // Remove optimistic message on error
+      // Remove optimistic + partial streamed messages on error
       setMessages(prev => prev.filter(msg => !msg.id.startsWith('temp-')))
     } finally {
+      sendingRef.current = false
       setIsSending(false)
     }
   }, [

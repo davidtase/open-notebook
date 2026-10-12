@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { sourceChatApi } from '@/lib/api/source-chat'
+import { readSseEvents } from '@/lib/utils/sse'
 import {
   SourceChatSession,
   SourceChatMessage,
@@ -143,63 +144,33 @@ export function useSourceChat(sourceId: string) {
         throw new Error('No response body')
       }
 
-      const reader = response.getReader()
-      const decoder = new TextDecoder()
       let aiMessage: SourceChatMessage | null = null
-      let buffer = ''
 
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-
-        // Keep the last incomplete line in buffer
-        buffer = lines.pop() || ''
-
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            try {
-              const jsonStr = line.slice(6).trim()
-              if (!jsonStr) continue
-
-              const data = JSON.parse(jsonStr)
-              
-              if (data.type === 'ai_message') {
-                // Create AI message on first content chunk to avoid empty bubble
-                if (!aiMessage) {
-                  aiMessage = {
-                    id: `ai-${Date.now()}`,
-                    type: 'ai',
-                    content: data.content || '',
-                    timestamp: new Date().toISOString()
-                  }
-                  setMessages(prev => [...prev, aiMessage!])
-                } else {
-                  aiMessage.content += data.content || ''
-                  setMessages(prev =>
-                    prev.map(msg => msg.id === aiMessage!.id
-                      ? { ...msg, content: aiMessage!.content }
-                      : msg
-                    )
-                  )
-                }
-              } else if (data.type === 'context_indicators') {
-                setContextIndicators(data.data)
-              } else if (data.type === 'error') {
-                throw new Error(data.message || 'Stream error')
-              }
-            } catch (e) {
-              if (e instanceof SyntaxError) {
-                console.error('Error parsing SSE data:', e)
-              } else {
-                throw e
-              }
+      await readSseEvents(response, (data) => {
+        if (data.type === 'ai_message') {
+          // Create AI message on first content chunk to avoid empty bubble
+          if (!aiMessage) {
+            aiMessage = {
+              id: `ai-${Date.now()}`,
+              type: 'ai',
+              content: data.content || '',
+              timestamp: new Date().toISOString()
             }
+            const created = aiMessage
+            setMessages(prev => [...prev, created])
+          } else {
+            aiMessage.content += data.content || ''
+            const { id, content } = aiMessage
+            setMessages(prev =>
+              prev.map(msg => msg.id === id ? { ...msg, content } : msg)
+            )
           }
+        } else if (data.type === 'context_indicators') {
+          setContextIndicators(data.data)
+        } else if (data.type === 'error') {
+          throw new Error(data.message || 'Stream error')
         }
-      }
+      })
     } catch (err: unknown) {
       const error = err as { response?: { data?: { detail?: string } }, message?: string };
       console.error('Error sending message:', error)

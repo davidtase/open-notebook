@@ -162,7 +162,8 @@ export function ChatPanel({
                 />
               ))
             )}
-            {isStreaming && (
+            {/* Typing indicator until the streamed answer shows its first words */}
+            {isStreaming && messages[messages.length - 1]?.type !== 'ai' && (
               <div className="flex gap-3 justify-start">
                 <div className="flex-shrink-0">
                   <div className="h-8 w-8 rounded-full bg-teal-tint flex items-center justify-center">

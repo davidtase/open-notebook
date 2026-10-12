@@ -350,7 +350,7 @@ async def test_stream_emits_only_the_new_ai_message(mock_graph):
     send only this turn's answer, not every previous AI message (#1393)."""
     from api.routers.source_chat import stream_source_chat_response
 
-    mock_graph.get_state.return_value = _graph_state(
+    before = _graph_state(
         {
             "messages": [
                 _Msg("m1", "human", "first question"),
@@ -358,15 +358,24 @@ async def test_stream_emits_only_the_new_ai_message(mock_graph):
             ]
         }
     )
-    mock_graph.invoke.return_value = {
-        "messages": [
-            _Msg("m1", "human", "first question"),
-            _Msg("m2", "ai", "first answer"),
-            _Msg("m3", "human", "second question"),
-            _Msg("m4", "ai", "second answer"),
-        ],
-        "context_indicators": {"sources": ["source:xyz"], "insights": [], "notes": []},
-    }
+    after = _graph_state(
+        {
+            "messages": [
+                _Msg("m1", "human", "first question"),
+                _Msg("m2", "ai", "first answer"),
+                _Msg("m3", "human", "second question"),
+                _Msg("m4", "ai", "second answer"),
+            ],
+            "context_indicators": {
+                "sources": ["source:xyz"],
+                "insights": [],
+                "notes": [],
+            },
+        }
+    )
+    # Model that doesn't stream tokens: the answer arrives as one event.
+    mock_graph.stream.return_value = iter([])
+    mock_graph.get_state.side_effect = [before, after]
 
     events = await _collect_events(
         stream_source_chat_response("chat_session:abc", "source:xyz", "second question")
