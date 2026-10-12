@@ -435,6 +435,8 @@ export const deDE = {
   },
   chat: {
     sessions: "Sitzungen",
+    expandChat: "Chat vergrößern",
+    collapseChat: "Vollbild beenden",
     sessionTitlePlaceholder: "Titel hier eingeben...",
     noSessions: "Noch keine Chat-Sitzungen",
     deleteSession: "Sitzung löschen",

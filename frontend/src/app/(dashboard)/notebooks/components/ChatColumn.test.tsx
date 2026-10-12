@@ -7,8 +7,12 @@ import { useNotebookChat } from '@/lib/hooks/use-notebook-chat'
 // Mock the hooks
 vi.mock('@/lib/hooks/use-notes')
 vi.mock('@/lib/hooks/use-notebook-chat')
+const chatPanelMock = vi.hoisted(() => vi.fn())
 vi.mock('@/components/sources/ChatPanel', () => ({
-  ChatPanel: () => <div data-testid="chat-panel" />
+  ChatPanel: (props: Record<string, unknown>) => {
+    chatPanelMock(props)
+    return <div data-testid="chat-panel" />
+  }
 }))
 
 // Type-safe mock factory for useNotes hook
@@ -59,5 +63,25 @@ describe('ChatColumn', () => {
 
     // Should show chat panel
     expect(screen.getByTestId('chat-panel')).toBeInTheDocument()
+  })
+
+  it('passes expand state and toggle handler through to ChatPanel', () => {
+    vi.mocked(useNotes).mockReturnValue(createNotesMock({ isLoading: false }))
+    vi.mocked(useNotebookChat).mockReturnValue(createChatMock())
+    chatPanelMock.mockClear()
+    const onToggleExpand = vi.fn()
+
+    render(
+      <ChatColumn
+        {...baseProps}
+        sourcesLoading={false}
+        isExpanded={true}
+        onToggleExpand={onToggleExpand}
+      />
+    )
+
+    expect(chatPanelMock).toHaveBeenCalled()
+    const props = chatPanelMock.mock.calls.at(-1)?.[0]
+    expect(props).toMatchObject({ isExpanded: true, onToggleExpand })
   })
 })

@@ -432,6 +432,8 @@ export const trTR = {
   },
   chat: {
     sessions: "Oturumlar",
+    expandChat: "Sohbeti genişlet",
+    collapseChat: "Tam ekrandan çık",
     sessionTitlePlaceholder: "Buraya bir başlık yazın...",
     noSessions: "Henüz sohbet oturumu yok",
     deleteSession: "Oturumu Sil",

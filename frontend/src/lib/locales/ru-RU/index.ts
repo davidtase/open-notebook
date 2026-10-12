@@ -432,6 +432,8 @@ export const ruRU = {
   },
   chat: {
     sessions: "Сессии",
+    expandChat: "Развернуть чат",
+    collapseChat: "Выйти из полноэкранного режима",
     sessionTitlePlaceholder: "Введите название...",
     noSessions: "Пока нет сессий чата",
     deleteSession: "Удалить сессию",

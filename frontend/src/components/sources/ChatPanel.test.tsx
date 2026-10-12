@@ -108,3 +108,43 @@ describe('ChatPanel composer', () => {
     expect(onSendMessage).not.toHaveBeenCalled()
   })
 })
+
+describe('ChatPanel expand toggle', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.HTMLElement.prototype.scrollIntoView = vi.fn()
+  })
+
+  const baseProps = {
+    messages: [],
+    isStreaming: false,
+    contextIndicators: null,
+    onSendMessage: vi.fn(),
+  }
+
+  it('renders no toggle when onToggleExpand is not given', () => {
+    render(<ChatPanel {...baseProps} />)
+    expect(screen.queryByTestId('chat-expand-toggle')).not.toBeInTheDocument()
+  })
+
+  it('renders the toggle and calls the handler once on click', () => {
+    const onToggleExpand = vi.fn()
+    render(<ChatPanel {...baseProps} onToggleExpand={onToggleExpand} />)
+
+    const toggle = screen.getByTestId('chat-expand-toggle')
+    expect(toggle).toHaveAttribute('aria-label', 'chat.expandChat')
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(toggle)
+    expect(onToggleExpand).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the collapse label and pressed state when expanded', () => {
+    render(<ChatPanel {...baseProps} isExpanded onToggleExpand={vi.fn()} />)
+
+    const toggle = screen.getByTestId('chat-expand-toggle')
+    expect(toggle).toHaveAttribute('aria-label', 'chat.collapseChat')
+    expect(toggle).toHaveAttribute('title', 'chat.collapseChat')
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  })
+})

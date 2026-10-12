@@ -432,6 +432,8 @@ export const itIT = {
   },
   chat: {
     sessions: "Sessioni",
+    expandChat: "Espandi chat",
+    collapseChat: "Esci da schermo intero",
     sessionTitlePlaceholder: "Digita un titolo qui...",
     noSessions: "Ancora nessuna sessione chat",
     deleteSession: "Elimina sessione",

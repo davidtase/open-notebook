@@ -430,6 +430,8 @@ export const enUS = {
   },
   chat: {
     sessions: "Sessions",
+    expandChat: "Expand chat",
+    collapseChat: "Exit full screen",
     sessionTitlePlaceholder: "Type a title here...",
     noSessions: "No chat sessions yet",
     deleteSession: "Delete Session",

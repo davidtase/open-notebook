@@ -432,6 +432,8 @@ export const zhTW = {
   },
   chat: {
     sessions: "對話",
+    expandChat: "展開聊天",
+    collapseChat: "退出全螢幕",
     sessionTitlePlaceholder: "在此輸入標題...",
     noSessions: "暫無對話",
     deleteSession: "刪除對話",

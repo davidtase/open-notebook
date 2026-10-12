@@ -32,6 +32,11 @@ import {
 import type { ContextMode, ContextSelections, NoteContextMode } from '@/lib/types/notebook-context'
 export type { ContextMode, ContextSelections, NoteContextMode }
 
+// Chat "full screen": the same chat wrapper element is re-styled as a fixed
+// overlay (no portal / remount), so messages and an in-flight stream survive the
+// toggle. z-40 keeps Radix dialogs (z-50) above it.
+const EXPANDED_CHAT_CLASS = 'fixed inset-0 z-40 bg-background p-4 sm:p-6 flex flex-col'
+
 export default function NotebookPage() {
   const { t } = useTranslation()
   const params = useParams()
@@ -58,6 +63,25 @@ export default function NotebookPage() {
 
   // Mobile tab state (Sources, Notes, or Chat)
   const [mobileActiveTab, setMobileActiveTab] = useState<'sources' | 'notes' | 'chat'>('chat')
+
+  // Chat expanded to fill the window (not persisted: a notebook always opens
+  // in the normal layout).
+  const [chatExpanded, setChatExpanded] = useState(false)
+  const toggleChatExpanded = () => setChatExpanded(v => !v)
+
+  // Esc leaves full screen, unless it belongs to an open dialog (which closes
+  // itself) or another handler already consumed it.
+  useEffect(() => {
+    if (!chatExpanded) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const target = e.target as Element | null
+      if (target?.closest?.('[role="dialog"]')) return
+      setChatExpanded(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [chatExpanded])
 
   // Context selection state
   const [contextSelections, setContextSelections] = useState<ContextSelections>({
@@ -209,12 +233,16 @@ export default function NotebookPage() {
                   />
                 )}
                 {mobileActiveTab === 'chat' && (
-                  <ChatColumn
-                    notebookId={notebookId}
-                    contextSelections={contextSelections}
-                    sources={sources}
-                    sourcesLoading={sourcesLoading}
-                  />
+                  <div className={cn('h-full', chatExpanded && EXPANDED_CHAT_CLASS)}>
+                    <ChatColumn
+                      notebookId={notebookId}
+                      contextSelections={contextSelections}
+                      sources={sources}
+                      sourcesLoading={sourcesLoading}
+                      isExpanded={chatExpanded}
+                      onToggleExpand={toggleChatExpanded}
+                    />
+                  </div>
                 )}
               </div>
             </>
@@ -261,12 +289,18 @@ export default function NotebookPage() {
             </div>
 
             {/* Chat Column - always expanded, takes remaining space */}
-            <div className="transition-all duration-150 flex-1 min-w-0 lg:pr-6 lg:-mr-6">
+            <div className={cn(
+              chatExpanded
+                ? EXPANDED_CHAT_CLASS
+                : 'transition-all duration-150 flex-1 min-w-0 lg:pr-6 lg:-mr-6'
+            )}>
               <ChatColumn
                 notebookId={notebookId}
                 contextSelections={contextSelections}
                 sources={sources}
                 sourcesLoading={sourcesLoading}
+                isExpanded={chatExpanded}
+                onToggleExpand={toggleChatExpanded}
               />
             </div>
           </div>

@@ -432,6 +432,8 @@ export const frFR = {
   },
   chat: {
     sessions: "Sessions",
+    expandChat: "Agrandir le chat",
+    collapseChat: "Quitter le plein écran",
     sessionTitlePlaceholder: "Saisissez un titre ici...",
     noSessions: "Aucune session de chat pour le moment",
     deleteSession: "Supprimer la session",

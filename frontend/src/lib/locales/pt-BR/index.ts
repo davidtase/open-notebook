@@ -432,6 +432,8 @@ export const ptBR = {
   },
   chat: {
     sessions: "Sessões",
+    expandChat: "Expandir chat",
+    collapseChat: "Sair da tela cheia",
     sessionTitlePlaceholder: "Digite um título aqui...",
     noSessions: "Nenhuma sessão de chat ainda",
     deleteSession: "Excluir Sessão",

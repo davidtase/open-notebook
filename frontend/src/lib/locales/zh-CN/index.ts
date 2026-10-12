@@ -432,6 +432,8 @@ export const zhCN = {
   },
   chat: {
     sessions: "会话",
+    expandChat: "展开聊天",
+    collapseChat: "退出全屏",
     sessionTitlePlaceholder: "在此输入标题...",
     noSessions: "暂无会话",
     deleteSession: "删除会话",

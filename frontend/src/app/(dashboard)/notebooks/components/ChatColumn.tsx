@@ -16,9 +16,18 @@ interface ChatColumnProps {
   contextSelections: ContextSelections
   sources: SourceListResponse[]
   sourcesLoading: boolean
+  isExpanded?: boolean
+  onToggleExpand?: () => void
 }
 
-export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoading }: ChatColumnProps) {
+export function ChatColumn({
+  notebookId,
+  contextSelections,
+  sources,
+  sourcesLoading,
+  isExpanded,
+  onToggleExpand,
+}: ChatColumnProps) {
   const { t } = useTranslation()
 
   // Fetch notes for this notebook
@@ -110,6 +119,8 @@ export function ChatColumn({ notebookId, contextSelections, sources, sourcesLoad
       loadingSessions={chat.loadingSessions}
       notebookContextStats={contextStats}
       notebookId={notebookId}
+      isExpanded={isExpanded}
+      onToggleExpand={onToggleExpand}
     />
   )
 }

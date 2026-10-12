@@ -432,6 +432,8 @@ export const jaJP = {
   },
   chat: {
     sessions: "セッション",
+    expandChat: "チャットを拡大",
+    collapseChat: "全画面表示を終了",
     sessionTitlePlaceholder: "タイトルを入力...",
     noSessions: "チャットセッションがまだありません",
     deleteSession: "セッションを削除",

@@ -432,6 +432,8 @@ export const bnIN = {
   },
   chat: {
     sessions: "সেশনগুলি",
+    expandChat: "চ্যাট বড় করুন",
+    collapseChat: "ফুল স্ক্রিন থেকে বেরোন",
     sessionTitlePlaceholder: "এখানে একটি শিরোনাম লিখুন...",
     noSessions: "এখনও কোন চ্যাট সেশন নেই",
     deleteSession: "সেশন মুছে ফেলুন",

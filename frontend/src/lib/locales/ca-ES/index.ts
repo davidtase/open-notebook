@@ -432,6 +432,8 @@ export const caES = {
   },
   chat: {
     sessions: "Sessions",
+    expandChat: "Amplia el xat",
+    collapseChat: "Surt de la pantalla completa",
     sessionTitlePlaceholder: "Escriu un títol aquí...",
     noSessions: "Encara no hi ha sessions de xat",
     deleteSession: "Suprimeix la sessió",
