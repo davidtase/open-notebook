@@ -106,7 +106,7 @@ NO_PROXY=localhost,127.0.0.1,host.docker.internal,surrealdb,.local
 | `ESPERANTO_LLM_TIMEOUT` | `180` | API + Worker | Seconds each language-model call may take: chat, Ask, transformations, insights, podcast outline and transcript. Applies to every provider, Ollama included. Open Notebook sets 180 when unset (the library default is 60). Keep it below 600 so the call fails with a clear error before the web UI gives up |
 | `NEXT_PUBLIC_API_TIMEOUT_MS` | `600000` | Frontend build | How long the web UI waits for an API response, in milliseconds. `0` disables it. Compiled into the frontend, so the published images always wait 10 minutes |
 | `ESPERANTO_EMBEDDING_TIMEOUT` | `60` | API + Worker | Seconds per embedding request |
-| `ESPERANTO_RERANKER_TIMEOUT` | `60` | API + Worker | Seconds per reranker request (library setting; Open Notebook does not use rerankers today) |
+| `ESPERANTO_RERANKER_TIMEOUT` | `60` | API + Worker | Library setting; not used by Open Notebook. Chat passage search gives its reranker 10 seconds, then falls back to vector ranking |
 | `ESPERANTO_TTS_TIMEOUT` | `300` | Worker | Seconds per text-to-speech request during podcast generation. Raise it for slow self-hosted TTS |
 | `ESPERANTO_STT_TIMEOUT` | `300` | API + Worker | Seconds per speech-to-text request made directly through Esperanto. Source transcription uses `CCORE_STT_TIMEOUT` instead |
 | `CCORE_STT_TIMEOUT` | `3600` | Worker | Seconds per speech-to-text request when transcribing audio and video sources |
@@ -151,6 +151,21 @@ NO_PROXY=localhost,127.0.0.1,host.docker.internal,surrealdb,.local
 | `OPEN_NOTEBOOK_EMBEDDING_BATCH_SIZE` | `50` | API + Worker | Texts per embedding request. Lower it for CPU-only or strict OpenAI-compatible embedding servers |
 
 Changing chunk settings affects new embeddings only. Rebuild existing embeddings from the **Advanced** page afterwards.
+
+---
+
+## Chat passage search (reranker)
+
+Used by notebook chat's **Search passages** mode and `POST /api/search/chunks`. All optional: without a reranker, passages are ranked by vector similarity alone.
+
+| Variable | Default | Read by | Description |
+|----------|---------|---------|-------------|
+| `OPEN_NOTEBOOK_RERANKER_PROVIDER` | none | API | Esperanto reranker provider, for example `jina` (any server that speaks the Jina/Cohere `POST {base_url}/rerank` protocol, including a local one). Unset = no reranking |
+| `OPEN_NOTEBOOK_RERANKER_BASE_URL` | provider default | API | Reranker endpoint base URL, for example `http://127.0.0.1:8002/v1` |
+| `OPEN_NOTEBOOK_RERANKER_MODEL` | provider default | API | Reranker model name sent to the server |
+| `OPEN_NOTEBOOK_RERANKER_API_KEY` | `local` | API | API key sent to the reranker. Any non-empty value works for a local server |
+| `OPEN_NOTEBOOK_RETRIEVAL_TOP_K` | `8` | API | Passages added to the chat prompt per question |
+| `OPEN_NOTEBOOK_RETRIEVAL_CANDIDATES` | `20` | API | Candidates (vector + keyword, fused) passed to the reranker |
 
 ---
 

@@ -29,6 +29,8 @@ interface NotebookContextStats {
   notesCount: number
   tokenCount?: number
   charCount?: number
+  searchPassages?: boolean
+  onSearchPassagesChange?: (value: boolean) => void
 }
 
 interface ChatPanelProps {
@@ -234,6 +236,8 @@ export function ChatPanel({
             notesCount={notebookContextStats.notesCount}
             tokenCount={notebookContextStats.tokenCount}
             charCount={notebookContextStats.charCount}
+            searchPassages={notebookContextStats.searchPassages}
+            onSearchPassagesChange={notebookContextStats.onSearchPassagesChange}
           />
         )}
 

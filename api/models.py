@@ -81,6 +81,46 @@ class SearchResponse(BaseModel):
     search_type: str = Field(..., description="Type of search performed")
 
 
+class ChunkSearchRequest(BaseModel):
+    query: str = Field(..., description="Search query (a question or keywords)")
+    notebook_id: Optional[str] = Field(
+        None, description="Search the sources of this notebook"
+    )
+    source_ids: Optional[List[str]] = Field(
+        None,
+        description="Search these sources (intersected with notebook_id's sources when both are given)",
+    )
+    mode: Literal["auto", "vector", "bm25", "hybrid"] = Field(
+        "auto",
+        description="auto = chat path (vector + BM25 -> rerank, vector fallback); "
+        "vector / bm25 / hybrid (RRF) are explicit modes for evaluation",
+    )
+    rerank: Optional[bool] = Field(
+        None,
+        description="auto: false turns the reranker off; hybrid: true reranks the RRF candidates",
+    )
+    limit: int = Field(8, description="Number of chunks returned", ge=1, le=50)
+    candidates: int = Field(
+        20, description="Candidates passed to the reranker", ge=1, le=100
+    )
+
+
+class ChunkSearchResult(BaseModel):
+    id: str
+    source_id: str
+    source_title: Optional[str] = None
+    order: Optional[int] = None
+    content: str
+    score: float
+    ranks: Dict[str, int] = Field(default_factory=dict)
+
+
+class ChunkSearchResponse(BaseModel):
+    results: List[ChunkSearchResult]
+    timings_ms: Dict[str, float]
+    mode_used: str
+
+
 class AskRequest(NotebookScopeMixin):
     question: str = Field(..., description="Question to ask the knowledge base")
     strategy_model: str = Field(..., description="Model ID for query strategy")

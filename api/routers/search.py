@@ -5,9 +5,19 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
-from api.models import AskRequest, AskResponse, SearchRequest, SearchResponse
+from api.models import (
+    AskRequest,
+    AskResponse,
+    ChunkSearchRequest,
+    ChunkSearchResponse,
+    ChunkSearchResult,
+    SearchRequest,
+    SearchResponse,
+)
 from open_notebook.ai.models import Model, model_manager
+from open_notebook.database.repository import ensure_record_id, repo_query
 from open_notebook.domain.notebook import (
+    Notebook,
     resolve_notebook_scope,
     text_search,
     vector_search,
@@ -18,6 +28,7 @@ from open_notebook.exceptions import (
     OpenNotebookError,
 )
 from open_notebook.graphs.ask import graph as ask_graph
+from open_notebook.utils.retrieval import retrieve_chunks
 
 router = APIRouter()
 
@@ -72,6 +83,57 @@ async def search_knowledge_base(search_request: SearchRequest):
     except Exception as e:
         logger.error(f"Unexpected error during search: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
+
+
+@router.post("/search/chunks", response_model=ChunkSearchResponse)
+async def search_chunks(request: ChunkSearchRequest):
+    """Search source chunks (passages) — the retrieval behind notebook chat's
+    "search" context mode, exposed for inspection and evaluation."""
+    if not request.query.strip():
+        raise InvalidInputError("query must not be empty")
+    if not request.notebook_id and not request.source_ids:
+        raise InvalidInputError("notebook_id or source_ids is required")
+
+    source_ids = [
+        sid if sid.startswith("source:") else f"source:{sid}"
+        for sid in (request.source_ids or [])
+    ]
+    if request.notebook_id:
+        notebook = await Notebook.get(request.notebook_id)
+        rows = await repo_query(
+            "SELECT VALUE in FROM reference WHERE out = $nb",
+            {"nb": ensure_record_id(notebook.id or request.notebook_id)},
+        )
+        in_notebook = [str(r) for r in rows or []]
+        allowed = set(in_notebook)
+        source_ids = (
+            [sid for sid in source_ids if sid in allowed] if source_ids else in_notebook
+        )
+
+    result = await retrieve_chunks(
+        request.query,
+        source_ids,
+        mode=request.mode,
+        rerank_enabled=request.rerank,
+        top_k=request.limit,
+        candidates=request.candidates,
+    )
+    return ChunkSearchResponse(
+        results=[
+            ChunkSearchResult(
+                id=c.id,
+                source_id=c.source_id,
+                source_title=c.source_title,
+                order=c.order,
+                content=c.content,
+                score=c.score,
+                ranks=c.ranks,
+            )
+            for c in result.chunks
+        ],
+        timings_ms=result.timings_ms,
+        mode_used=result.mode_used,
+    )
 
 
 async def stream_ask_response(

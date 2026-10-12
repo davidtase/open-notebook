@@ -1,0 +1,182 @@
+[
+  {
+    "q": "Which specific type of rotating, charged singularity maintains symmetrical directionality as its fundamental mass increases?",
+    "kind": "concept",
+    "source_id": "source:ac4isz34prb6ftb9pak3",
+    "order": 22
+  },
+  {
+    "q": "¿En qué medida mejora la precisión este sistema y qué otras tareas permite realizar?",
+    "kind": "es",
+    "source_id": "source:v4e42282fh9zk3gfhxum",
+    "order": 1
+  },
+  {
+    "q": "¿Cuáles son las fórmulas para calcular la asignación de cómputo óptima de los parámetros a y b?",
+    "kind": "es",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 25
+  },
+  {
+    "q": "how to find specific points",
+    "kind": "short",
+    "source_id": "source:ac4isz34prb6ftb9pak3",
+    "order": 7
+  },
+  {
+    "q": "¿Cómo se integran los intervalos interlatido (IBI) estimados en el proceso de clasificación de videos de EgoExo4D?",
+    "kind": "es",
+    "source_id": "source:v4e42282fh9zk3gfhxum",
+    "order": 19
+  },
+  {
+    "q": "how are input particles described",
+    "kind": "short",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 52
+  },
+  {
+    "q": "how rotation changes black hole shape",
+    "kind": "short",
+    "source_id": "source:ac4isz34prb6ftb9pak3",
+    "order": 5
+  },
+  {
+    "q": "What specific research works are cited regarding physiological indicators, emotional regulation, and computer vision techniques?",
+    "kind": "concept",
+    "source_id": "source:v4e42282fh9zk3gfhxum",
+    "order": 58
+  },
+  {
+    "q": "What recent research explores using foundation models and self-supervised learning within the field of particle physics?",
+    "kind": "concept",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 39
+  },
+  {
+    "q": "¿Qué factores permiten identificar la configuración de la proporción áurea en los agujeros negros de Kerr-Newman extremos?",
+    "kind": "es",
+    "source_id": "source:ac4isz34prb6ftb9pak3",
+    "order": 18
+  },
+  {
+    "q": "¿Qué componente mejora más la precisión en la estimación de la frecuencia cardíaca y la variabilidad de la misma?",
+    "kind": "es",
+    "source_id": "source:v4e42282fh9zk3gfhxum",
+    "order": 33
+  },
+  {
+    "q": "predicting performance from test loss",
+    "kind": "short",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 29
+  },
+  {
+    "q": "how rotation affects horizon shape",
+    "kind": "short",
+    "source_id": "source:ac4isz34prb6ftb9pak3",
+    "order": 10
+  },
+  {
+    "q": "¿Cómo se utiliza la transformada de Fourier para mitigar las diferencias en las señales BVP entre distintos dominios?",
+    "kind": "es",
+    "source_id": "source:v4e42282fh9zk3gfhxum",
+    "order": 13
+  },
+  {
+    "q": "How can predicting subsequent tokens help estimate the accuracy of simulated physical data in particle physics models?",
+    "kind": "concept",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 34
+  },
+  {
+    "q": "why does golden ratio appear",
+    "kind": "short",
+    "source_id": "source:ac4isz34prb6ftb9pak3",
+    "order": 12
+  },
+  {
+    "q": "¿Qué tipos de tareas de comprensión visual se han centrado en las plataformas actuales y qué conjuntos de datos las han impulsado?",
+    "kind": "es",
+    "source_id": "source:v4e42282fh9zk3gfhxum",
+    "order": 5
+  },
+  {
+    "q": "Which academic works are cited in this bibliography?",
+    "kind": "concept",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 48
+  },
+  {
+    "q": "What specific type of black hole possesses maximal rotational symmetry and has physical properties determined by a single irrational constant?",
+    "kind": "concept",
+    "source_id": "source:ac4isz34prb6ftb9pak3",
+    "order": 13
+  },
+  {
+    "q": "¿Cuántos parámetros tiene la configuración multimodal de la red neuronal?",
+    "kind": "es",
+    "source_id": "source:v4e42282fh9zk3gfhxum",
+    "order": 65
+  },
+  {
+    "q": "¿Cuáles son los valores de multiplicidad de partículas y emisión de energía para los modelos CMS PFlow y RQ-VAE?",
+    "kind": "es",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 76
+  },
+  {
+    "q": "How do geometric properties and parameter symmetries combine to identify a specific black hole state?",
+    "kind": "concept",
+    "source_id": "source:ac4isz34prb6ftb9pak3",
+    "order": 16
+  },
+  {
+    "q": "why is timing error bad",
+    "kind": "short",
+    "source_id": "source:v4e42282fh9zk3gfhxum",
+    "order": 8
+  },
+  {
+    "q": "how to test model accuracy",
+    "kind": "short",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 15
+  },
+  {
+    "q": "What defines the specific state where certain geometric and energetic properties of a rotating black hole align perfectly?",
+    "kind": "concept",
+    "source_id": "source:ac4isz34prb6ftb9pak3",
+    "order": 17
+  },
+  {
+    "q": "How are the decomposition component and the cross-domain encoder prepared and trained?",
+    "kind": "concept",
+    "source_id": "source:v4e42282fh9zk3gfhxum",
+    "order": 68
+  },
+  {
+    "q": "distribution of event error features",
+    "kind": "short",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 16
+  },
+  {
+    "q": "who funded this research",
+    "kind": "short",
+    "source_id": "source:ac4isz34prb6ftb9pak3",
+    "order": 19
+  },
+  {
+    "q": "¿Qué ventajas ofrece el módulo de descomposición de bajas y altas frecuencias en la recuperación de la señal?",
+    "kind": "es",
+    "source_id": "source:v4e42282fh9zk3gfhxum",
+    "order": 77
+  },
+  {
+    "q": "How is the loss estimated for specific computational amounts when using the isoFLOP slicing method?",
+    "kind": "concept",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 61
+  }
+]

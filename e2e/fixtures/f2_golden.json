@@ -1,0 +1,122 @@
+[
+  {
+    "q": "How have FastSim methods emerged as solutions to resource consumption issues in simulation?",
+    "kind": "exact",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 1
+  },
+  {
+    "q": "What are the momentum intervals and sample sizes used for the various training and evaluation datasets?",
+    "kind": "paraphrase",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 5
+  },
+  {
+    "q": "What is the perplexity for the QCD + t ̄t H dataset at residual depth m=1?",
+    "kind": "exact",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 11
+  },
+  {
+    "q": "How do the η and φ marginals in Figure 10 reproduce the detector-dependent structure across the tested datasets?",
+    "kind": "exact",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 14
+  },
+  {
+    "q": "What is the value of the scalar sum (p − T− p T truth)/ − η ηtruth − vtruth [mm] in the provided data?",
+    "kind": "exact",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 18
+  },
+  {
+    "q": "What is the fitted quantity used in the loss scaling study for the held-out next-token-prediction(NTP)cross-entropyL?",
+    "kind": "exact",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 22
+  },
+  {
+    "q": "Which metrics are utilized to assess how well the different scaling models fit the data?",
+    "kind": "paraphrase",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 25
+  },
+  {
+    "q": "What is the relationship between the optimal parameter count and compute according to the Chinchilla: Nopt∝ C0.60 scaling law?",
+    "kind": "exact",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 28
+  },
+  {
+    "q": "Which organizations provided support for this work, including the Knell Family Institute for Artificial Intelligence and the Benoziyo Center for High Energy Physics?",
+    "kind": "exact",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 35
+  },
+  {
+    "q": "Who are the contributors to the research paper published in SciPost Physics regarding LHC event production?",
+    "kind": "paraphrase",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 37
+  },
+  {
+    "q": "Can you provide a list of academic references related to particle physics and jet modeling?",
+    "kind": "paraphrase",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 42
+  },
+  {
+    "q": "Who are the contributors to the Geant4 software modeling package?",
+    "kind": "paraphrase",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 44
+  },
+  {
+    "q": "Who authored the research paper regarding the expansion of visual transformer models to massive sizes?",
+    "kind": "paraphrase",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 49
+  },
+  {
+    "q": "What specific optimization techniques and training data size are utilized for the tokenizer?",
+    "kind": "paraphrase",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 54
+  },
+  {
+    "q": "Does forcing the token cardinality of the target PFlow event yield measurably different results from regularly sampling the cardinality during the prefill phase?",
+    "kind": "exact",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 58
+  },
+  {
+    "q": "How is the lowest possible error determined for a given computational resource limit?",
+    "kind": "paraphrase",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 63
+  },
+  {
+    "q": "What specific criteria must be met to ensure the relationship between loss and metrics is accurately modeled?",
+    "kind": "paraphrase",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 65
+  },
+  {
+    "q": "What is the usage percentage for PPL 4797?",
+    "kind": "exact",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 70
+  },
+  {
+    "q": "What is the per-feature W distance for the RQ-VAE tokenizer reconstruction of an independent 50,000-event sample?",
+    "kind": "exact",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 78
+  },
+  {
+    "q": "How do the different models compare regarding jet mass and particle count?",
+    "kind": "paraphrase",
+    "source_id": "source:zucgy17nv5bwfw71ouj9",
+    "order": 76
+  }
+]

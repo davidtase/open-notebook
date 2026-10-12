@@ -33,6 +33,11 @@ from open_notebook.utils.graph_utils import (
     get_session_message_count,
     invoke_chat_turn,
 )
+from open_notebook.utils.retrieval import (
+    RetrievalResult,
+    format_passages,
+    retrieve_chunks,
+)
 
 router = APIRouter()
 
@@ -311,6 +316,89 @@ async def delete_session(session_id: str):
         raise HTTPException(status_code=500, detail=f"Error deleting session: {str(e)}")
 
 
+SHORT_QUERY_WORDS = 6
+MAX_RETRIEVAL_QUERY_CHARS = 300
+
+
+def _retrieval_query(message: str, history: List[Any]) -> str:
+    """The search query for a turn: the message, with the previous question
+    prepended when the message is a short follow-up ("And the limits?")."""
+    query = message.strip()
+    if len(query.split()) <= SHORT_QUERY_WORDS:
+        previous = next(
+            (
+                m.content
+                for m in reversed(history)
+                if getattr(m, "type", None) == "human" and isinstance(m.content, str)
+            ),
+            None,
+        )
+        if previous:
+            query = f"{previous.strip()} {query}"
+    return (
+        query[-MAX_RETRIEVAL_QUERY_CHARS:]
+        if len(query) > MAX_RETRIEVAL_QUERY_CHARS
+        else query
+    )
+
+
+async def _notebook_source_ids(notebook_id: str) -> set[str]:
+    rows = await repo_query(
+        "SELECT VALUE in FROM reference WHERE out = $nb",
+        {"nb": ensure_record_id(notebook_id)},
+    )
+    return {str(r) for r in rows or []}
+
+
+async def _retrieve_for_turn(
+    notebook: Optional[Notebook],
+    context: Dict[str, Any],
+    search_ids: List[str],
+    message: str,
+    history: List[Any],
+) -> Tuple[Optional[str], Optional[RetrievalResult]]:
+    """Retrieve passages for the "search" sources of a notebook chat turn.
+
+    Only sources linked to the session's notebook are searched. Returns
+    (formatted passages or None, retrieval result or None). When nothing is
+    found the sources' full content is merged into ``context["sources"]``
+    instead (old behavior), so the turn still has its context.
+    """
+    if not notebook or not notebook.id or not search_ids:
+        return None, None
+    try:
+        allowed = await _notebook_source_ids(notebook.id)
+    except Exception as e:
+        logger.warning(f"Could not list notebook sources for retrieval: {e}")
+        allowed = set()
+    scope = [sid for sid in dict.fromkeys(search_ids) if str(sid) in allowed]
+    if not scope:
+        return None, None
+
+    query = _retrieval_query(message, history)
+    try:
+        result = await retrieve_chunks(query, scope, mode="auto")
+    except Exception as e:
+        logger.warning(f"Chunk retrieval failed: {e!r}")
+        result = RetrievalResult([], {}, "none")
+    if result.chunks:
+        return format_passages(result.chunks), result
+
+    logger.warning(
+        f"Retrieval found no passages for {len(scope)} source(s); "
+        "falling back to their full content"
+    )
+    fallback, _ = await build_notebook_context(
+        notebook, {"sources": {sid: "full content" for sid in scope}, "notes": {}}
+    )
+    sources = context.get("sources")
+    context["sources"] = [
+        *(sources if isinstance(sources, list) else []),
+        *fallback["sources"],
+    ]
+    return None, result
+
+
 async def _prepare_chat_turn(
     request: ExecuteChatRequest,
 ) -> Tuple[
@@ -319,11 +407,17 @@ async def _prepare_chat_turn(
     Dict[str, Any],
     HumanMessage,
     Optional[str],
+    Optional[RetrievalResult],
 ]:
     """Load session + notebook + checkpointed state and append the question.
 
+    Sources the client sent under ``context["search_sources"]`` are searched
+    for this question (``retrieve_chunks``); the passages go into
+    ``state["retrieved"]`` for the system prompt.
+
     Returns (full_session_id, session, state_values, user_message,
-    model_override). Raises like ``get_session_or_404`` / ``Notebook.get``.
+    model_override, retrieval result or None). Raises like
+    ``get_session_or_404`` / ``Notebook.get``.
     """
     # Verify session exists (normalizes the ID and 404s if missing)
     full_session_id, session = await get_session_or_404(request.session_id)
@@ -354,15 +448,51 @@ async def _prepare_chat_turn(
     # Prepare state for execution
     state_values = current_state.values if current_state else {}
     state_values["messages"] = state_values.get("messages", [])
-    state_values["context"] = request.context
+
+    context = dict(request.context or {})
+    search_ids = [str(i) for i in (context.pop("search_sources", None) or [])]
+    retrieved, retrieval = await _retrieve_for_turn(
+        notebook, context, search_ids, request.message, state_values["messages"]
+    )
+
+    state_values["context"] = context
     state_values["notebook"] = notebook
     state_values["model_override"] = model_override
+    # Always set: passages of an earlier turn must not stick in the checkpoint.
+    state_values["retrieved"] = retrieved
 
     # Explicit id so a failed turn can remove it from the checkpoint.
     user_message = HumanMessage(content=request.message, id=str(uuid4()))
     state_values["messages"].append(user_message)
 
-    return full_session_id, session, state_values, user_message, model_override
+    return (
+        full_session_id,
+        session,
+        state_values,
+        user_message,
+        model_override,
+        retrieval,
+    )
+
+
+def _retrieval_event(retrieval: RetrievalResult) -> Dict[str, Any]:
+    event: Dict[str, Any] = {
+        "type": "retrieval",
+        "mode_used": retrieval.mode_used,
+        "chunks": [
+            {
+                "id": c.id,
+                "source_id": c.source_id,
+                "order": c.order,
+                "score": round(c.score, 4),
+            }
+            for c in retrieval.chunks
+        ],
+        "timings_ms": retrieval.timings_ms,
+    }
+    if not retrieval.chunks:
+        event["fallback"] = "full content"
+    return event
 
 
 def _turn_config(full_session_id: str, model_override: Optional[str]) -> RunnableConfig:
@@ -381,6 +511,7 @@ async def execute_chat(request: ExecuteChatRequest):
             state_values,
             user_message,
             model_override,
+            _retrieval,
         ) = await _prepare_chat_turn(request)
 
         # Execute chat graph in a thread so the synchronous LangGraph invoke
@@ -426,9 +557,12 @@ async def _stream_chat_events(
     state_values: Dict[str, Any],
     user_message: HumanMessage,
     model_override: Optional[str],
+    retrieval: Optional[RetrievalResult] = None,
 ) -> AsyncGenerator[str, None]:
-    """SSE body for /chat/execute/stream: ai_message deltas, then complete."""
+    """SSE body for /chat/execute/stream: [retrieval], ai_message deltas, complete."""
     try:
+        if retrieval is not None:
+            yield sse_event(_retrieval_event(retrieval))
         result: Dict[str, Any] = {}
         streamed = False
         async for kind, value in sse_chat_turn(
@@ -458,7 +592,9 @@ async def _stream_chat_events(
 async def execute_chat_stream(request: ExecuteChatRequest):
     """Execute a chat turn, streaming the answer as Server-Sent Events.
 
-    Events: ``{"type": "ai_message", "content": <delta>}`` per token, then
+    Events: ``{"type": "retrieval", "mode_used", "chunks", "timings_ms"}``
+    first when "search" sources were retrieved, then
+    ``{"type": "ai_message", "content": <delta>}`` per token, then
     ``{"type": "complete"}``; on failure ``{"type": "error", "message": ...}``.
     """
     try:
@@ -468,6 +604,7 @@ async def execute_chat_stream(request: ExecuteChatRequest):
             state_values,
             user_message,
             model_override,
+            retrieval,
         ) = await _prepare_chat_turn(request)
 
         # Update session timestamp
@@ -475,7 +612,7 @@ async def execute_chat_stream(request: ExecuteChatRequest):
 
         return StreamingResponse(
             _stream_chat_events(
-                full_session_id, state_values, user_message, model_override
+                full_session_id, state_values, user_message, model_override, retrieval
             ),
             media_type="text/event-stream",
             headers=SSE_HEADERS,

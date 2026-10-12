@@ -41,6 +41,18 @@ export EMBED_HIGH_BURST="${EMBED_HIGH_BURST:-3}"
 export ESPERANTO_EMBEDDING_TIMEOUT="${ESPERANTO_EMBEDDING_TIMEOUT:-300}"
 export OPEN_NOTEBOOK_EMBEDDING_BATCH_SIZE="${OPEN_NOTEBOOK_EMBEDDING_BATCH_SIZE:-16}"
 
+# Reranker (CPU cross-encoder in the embed server, POST /v1/rerank). F2 spike 2 (2026-10-12,
+# 50 Q, 3 sources, 193 chunks) hit@1/r@8/MRR: vector 24/44/0.630, RRF top20 -> M 30/45/0.697,
+# p50 1.0 s, RSS +1.0 GB. Qwen3-Reranker-0.6B 17.9 s (too slow), ms-marco-MiniLM-L6 < vector.
+# Set-but-empty (RERANK_MODEL=) = rerank off -> chat retrieval uses vector top-k.
+export RERANK_MODEL="${RERANK_MODEL-cross-encoder/mmarco-mMiniLMv2-L12-H384-v1}"
+if [ -n "$RERANK_MODEL" ]; then
+  export OPEN_NOTEBOOK_RERANKER_PROVIDER="${OPEN_NOTEBOOK_RERANKER_PROVIDER:-jina}"
+  export OPEN_NOTEBOOK_RERANKER_BASE_URL="${OPEN_NOTEBOOK_RERANKER_BASE_URL:-http://127.0.0.1:$EMBED_PORT/v1}"
+  export OPEN_NOTEBOOK_RERANKER_MODEL="${OPEN_NOTEBOOK_RERANKER_MODEL:-$RERANK_MODEL}"
+  export OPEN_NOTEBOOK_RERANKER_API_KEY="${OPEN_NOTEBOOK_RERANKER_API_KEY:-local}"
+fi
+
 # Speech (Speaches, CPU)
 export SPEECH_PORT="${SPEECH_PORT:-8969}"
 export TTS_MODEL="${TTS_MODEL:-speaches-ai/Kokoro-82M-v1.0-ONNX}"

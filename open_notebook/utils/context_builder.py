@@ -10,7 +10,7 @@ This is the single implementation behind:
   :func:`build_source_context`.
 
 The inclusion config uses string matching on human-readable status values
-("not in context", "insights", "full content"). That protocol is shared with
+("not in context", "insights", "full content", "search"). That protocol is shared with
 the frontend — do not change it here.
 """
 
@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from loguru import logger
 
+from open_notebook.database.repository import ensure_record_id, repo_query
 from open_notebook.domain.notebook import (
     Note,
     Notebook,
@@ -259,6 +260,20 @@ def _truncate_source_to_token_budget(
     return None, True
 
 
+async def _sources_with_chunks(source_ids: list[str]) -> set[str]:
+    """Ids (of ``source_ids``) that have at least one embedded chunk."""
+    try:
+        rows = await repo_query(
+            "SELECT source, count() AS n FROM source_embedding "
+            "WHERE source IN $ids GROUP BY source",
+            {"ids": [ensure_record_id(i) for i in source_ids]},
+        )
+    except Exception as e:
+        logger.warning(f"Error counting chunks for search sources: {str(e)}")
+        return set()
+    return {str(r["source"]) for r in rows or [] if r.get("n")}
+
+
 async def build_notebook_context(
     notebook: Notebook,
     context_config: Optional[Dict[str, Any]],
@@ -267,22 +282,41 @@ async def build_notebook_context(
 
     With a config, each entry's status string decides inclusion: "not in"
     skips it, "insights" includes the short source context, "full content"
-    includes the long context (notes only support "full content"). Without a
+    includes the long context (notes only support "full content"), "search"
+    lists the source id under ``"search_sources"`` (no text, no tokens) so
+    chat retrieves its most relevant chunks per question — a "search" source
+    without any embedded chunk falls back to "full content". Without a
     config, every source and note is included with its short context.
 
     Failures on individual items are logged and skipped — one broken record
     never fails the whole request.
 
     Returns:
-        ({"sources": [...], "notes": [...]}, concatenated str() of every
-        included context dict — used for token/char counting).
+        ({"sources": [...], "notes": [...]} plus "search_sources": [ids] when
+        any source is in "search" mode, concatenated str() of every included
+        context dict — used for token/char counting).
     """
     context_data: Dict[str, list] = {"sources": [], "notes": []}
     total_content = ""
 
     if context_config:
-        for source_id, status in context_config.get("sources", {}).items():
-            if "not in" in status:
+        source_statuses: Dict[str, str] = dict(context_config.get("sources", {}))
+        search_ids = [
+            _ensure_prefix("source", sid)
+            for sid, status in source_statuses.items()
+            if status == "search"
+        ]
+        if search_ids:
+            embedded = await _sources_with_chunks(search_ids)
+            context_data["search_sources"] = [
+                sid for sid in search_ids if sid in embedded
+            ]
+            for sid, status in list(source_statuses.items()):
+                if status == "search" and _ensure_prefix("source", sid) not in embedded:
+                    source_statuses[sid] = "full content"
+
+        for source_id, status in source_statuses.items():
+            if "not in" in status or status == "search":
                 continue
 
             try:

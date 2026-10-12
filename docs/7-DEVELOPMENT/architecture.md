@@ -76,14 +76,16 @@ Relationships are graph edges, not foreign keys:
 
 Search is two SurrealDB functions, `fn::text_search` (BM25 over titles, full text, chunks, insights and notes) and `fn::vector_search` (over the stored embeddings).
 
+Notebook chat's passage search (`open_notebook/utils/retrieval.py`, [ADR-014](decisions/ADR-014-chat-hybrid-retrieval.md)) queries `source_embedding` chunks directly: cosine similarity plus BM25 (one `@1@` query per term, scores summed, because a multi-word `@1@` is an AND), fused with RRF and reranked by an optional cross-encoder reached through Esperanto's `jina` reranker provider (`OPEN_NOTEBOOK_RERANKER_*`). Without a reranker, or when it fails, it returns the vector ranking. It backs the `"search"` context mode and `POST /api/search/chunks`.
+
 ## Workflows (`open_notebook/graphs/`)
 
 | Graph | Invoked by | Shape |
 |---|---|---|
 | `source.py` | `process_source` command | `content_process` (content-core extraction) → `save_source` → `transform_content` (one branch per requested transformation). Embedding is a separate `embed_source` job |
 | `transformation.py` | `run_transformation` command, `POST /api/transformations/execute` | One node: apply a transformation prompt to a source |
-| `chat.py` | `api/routers/chat.py` | One node, checkpointed in SQLite (notebook chat) |
-| `source_chat.py` | `api/routers/source_chat.py` | One node, checkpointed in SQLite, streamed as SSE |
+| `chat.py` | `api/routers/chat.py` | One node, checkpointed in SQLite (notebook chat); token-streamed as SSE (`/chat/execute/stream`), sync `/chat/execute` kept. Passages for `"search"` sources are retrieved per turn before the graph runs (`state["retrieved"]`) |
+| `source_chat.py` | `api/routers/source_chat.py` | One node, checkpointed in SQLite, token-streamed as SSE |
 | `ask.py` | `POST /api/search/ask` | Search strategy → one answer per search (parallel) → final answer, streamed as SSE |
 | `prompt.py` | `api/routers/notes.py` | One node: generate a note title |
 

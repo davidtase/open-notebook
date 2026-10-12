@@ -101,3 +101,45 @@ B11 | F0d (side, delete during jobs) | sev:med | open
   fix hint: embed_source/create_insight/embed_insight re-check source exists before writing (and after encode, before insert), drop rows if gone; delete_source also cancels/marks active jobs and deletes chunks/insights after they finish; search filter rows whose source missing.
   note: 3 older 1-chunk orphans (source:ik5kuw2fmesbhwm2sj0k, lyjy18r72ljwkgej32vi, pc0t8cesbj0e3gcqc7ys) not tester rows, left in DB. Tester own orphans deleted.
   evidence: .agents/evidence/B11-delete-midjob-orphans.txt; test e2e/test_f0d_side.py::test_b11_delete_during_jobs_leaves_no_orphans (xfail strict, ~90 s)
+
+B12 | F0f (notebook chat stream) | sev:low | open
+  repro: notebook with 2 chat sessions A (current) + B (empty). Send long question in A ("Write a 400 word story ..."). After first AI words show, click Sessions -> pick B.
+  expect: chat panel shows B (empty) right away; A answer keeps saving in background.
+  got: panel keeps showing A question + A growing answer under B for whole stream (t 2.1 s -> 8.8 s, ai len 256 -> 2166 ch), input stays disabled; B messages appear only after A stream complete. Data ok (A saved human+ai, B empty). Cause: frontend/src/lib/hooks/use-notebook-chat.ts effect `if (currentSession?.messages && !sendingRef.current)` skips B's messages while sendingRef true, and stream callbacks `setMessages` into whatever session is shown. Before F0f (sync) B showed at once during wait. Same class: "New session" in Sessions dialog mid-stream (not tested).
+  fix hint: track the streaming session id (ref); only skip effect / apply deltas when currentSessionId === streaming session id; on switch show switched session's messages (and maybe keep input enabled for B).
+  evidence: .agents/evidence/F0f-break-switch.txt, .agents/evidence/F0f-break-switch-mid.png; test e2e/test_f0f_chat_stream_ui.py::test_f0f_break_switch_session_mid_stream (xfail strict)
+
+B13 | F0g (chat expand) | sev:low | open
+  repro: desktop 1440x900, open notebook:xjbd3y66892e47ubv4yn, click chat expand toggle (chat fills window). Focus toggle, press Tab repeatedly.
+  expect: keyboard focus stays inside expanded chat overlay (it covers the page like a modal; nothing behind is visible).
+  got: after ~30 Tabs focus leaves overlay into hidden elements behind it: NEXTJS-PORTAL, sidebar BUTTON (x 203), "New" button, "Sources"/"Notebooks"/"Ask and Search"/"Podcasts"/"Models" nav links (x 12). 30 of 60 Tab stops land behind overlay; Enter there acts on invisible controls (e.g. navigates away).
+  fix hint: while chatExpanded mark siblings of the overlay `inert` (sidebar + sources/notes columns + notebook header), or focus-trap the wrapper (e.g. Radix FocusScope, already a dep via Dialog). Restore on collapse.
+  evidence: .agents/evidence/F0g-break-focus.txt, .agents/evidence/F0g-break-focus.png; test e2e/test_f0g_break.py::test_f0g_tab_focus_stays_in_overlay (xfail strict)
+
+B14 | F2 (chat search passages) | sev:low | open
+  repro: POST /api/chat/context {notebook_id: notebook:xjbd3y66892e47ubv4yn, context_config: {sources: {source:zucgy17nv5bwfw71ouj9: "search"}}} -> new session -> POST /api/chat/execute/stream "What are the conclusions of the experiment?" (also "What is this paper about?").
+  expect: plan check 6: answer cites `[source:zucgy17nv5bwfw71ouj9]`.
+  got: ~half of answers cite `[source:zucgy17nv5bwfw71ouj9, passage 33]`, `[source:zucgy17nv5bwfw71ouj9, passage 25, 60]` only (0 plain cites). UI renders chip + stray text `[1, passage 34]`. Chip still opens source. Cause: prompts/chat/system.jinja passages shown as `(passage {order})` (format_passages) -> model copies label into citation. Full-content mode never does this.
+  fix hint: prompt line "cite only as [source:xxx], never add passage numbers" and/or drop "(passage N)" label (or render as plain separator); or make source-references.tsx swallow ", passage N" inside the bracket.
+  evidence: .agents/evidence/F2-cite-format.txt, .agents/evidence/F2-cite-passage-render.txt, .agents/evidence/F2-cite-passage-render.png, .agents/evidence/F2-b14-cites.txt; test e2e/test_f2_break.py::test_b14_search_citation_plain_format (xfail strict, 4 Q; model nondeterministic)
+
+B15 | F2 (chat search passages) | sev:low | open
+  repro: POST /api/chat/execute/stream {session_id: <scratch>, message: "Hi", context: {sources: [], notes: [], search_sources: 5}}. Same with search_sources: "source:zucgy17nv5bwfw71ouj9" (string).
+  expect: 422 (or ignored), never 500.
+  got: int -> 500 `{"detail":"Error executing chat: 'int' object is not iterable"}`. String -> 200 but iterated per char (`[str(i) for i in ...]` in _prepare_chat_turn), silently ignored, no retrieval.
+  fix hint: api/routers/chat.py _prepare_chat_turn: accept only list[str] for search_sources (else 422 or ignore with warning); maybe a pydantic model for context.
+  evidence: .agents/evidence/F2-break-bad-payload.txt; test e2e/test_f2_break.py::test_bad_search_sources_payload (xfail strict)
+
+B16 | F2 (search/chunks + rerank endpoint) | sev:low | open
+  repro: POST /api/search/chunks {query: "particle " x 3000 (20k ch), notebook_id: notebook:xjbd3y66892e47ubv4yn, mode: "vector"}. Also POST 127.0.0.1:8002/v1/rerank {query: 100k ch, documents: [100k ch]}.
+  expect: query capped/cut (chat already cuts to 300 ch) or 422; embed lock not held long.
+  got: search 200 after 14.2 s (timings vector 13775 ms, holds embed CPU lock); rerank 200 after 5.46 s, embed RSS 916 MB -> 5521 MB and stays. No max length on query (api/models.py) or rerank input (ops/embed_server.py).
+  fix hint: max_length on SearchChunksRequest.query (e.g. 2000) or cut like _retrieval_query; embed_server /v1/rerank cap query/doc chars + docs count before tokenizing.
+  evidence: .agents/evidence/f2/search_chunks_edges.txt, .agents/evidence/F2-b16-long-query.txt; test e2e/test_f2_break.py::test_b16_long_query_bounded (xfail strict)
+
+B17 | F2 (retrieval latency under embed load) | sev:low | open
+  repro: 2 parallel loops POST 127.0.0.1:8002/v1/embeddings 16 texts x 1100 ch (= a source embedding). Meanwhile POST /api/search/chunks {query: "What are the conclusions of the experiment?", notebook_id: notebook:xjbd3y66892e47ubv4yn} (chat path auto).
+  expect: plan risk: retrieval waits <= 1 embed slice (~2 s) -> TTFT +2 s.
+  got: idle p50 1.2 s; loaded p50 6.2 s, max 6.7 s (timings vector ~2900 ms + rerank ~3250 ms: query embed and rerank each wait one slice, sequential). Chat TTFT under embedding ~8 s. Still < full-content prefill, answers fine.
+  fix hint: rerank call reuse the same high-priority slot right after vector (one wait), or embed_server lets high-prio rerank preempt between micro-batches; or skip rerank (vector) when lock wait > X.
+  evidence: .agents/evidence/F2-rerank-under-embed-load.txt, .agents/evidence/F2-b17-load.txt; test e2e/test_f2_break.py::test_b17_retrieval_under_embed_load (xfail strict)

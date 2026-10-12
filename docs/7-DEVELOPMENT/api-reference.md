@@ -47,8 +47,8 @@ Use `/docs` for request and response shapes. This map shows where things are:
 | Notebooks | `/api/notebooks`, `/api/notebooks/{id}/sources/{source_id}` (link/unlink), `/api/recently-viewed` |
 | Sources | `/api/sources` (multipart create with optional file upload), `/api/sources/json`, `/api/sources/{id}/status`, `/api/sources/{id}/retry`, `/api/sources/{id}/insights`, `/api/sources/{id}/download` |
 | Notes, insights | `/api/notes`, `/api/insights/{id}`, `/api/insights/{id}/save-as-note` |
-| Chat | `/api/chat/sessions`, `/api/chat/execute`, `/api/chat/context`; source chat under `/api/sources/{id}/chat/sessions` |
-| Search and Ask | `/api/search`, `/api/search/ask` (streaming), `/api/search/ask/simple` |
+| Chat | `/api/chat/sessions`, `/api/chat/execute` (sync), `/api/chat/execute/stream` (SSE), `/api/chat/context`; source chat under `/api/sources/{id}/chat/sessions` |
+| Search and Ask | `/api/search`, `/api/search/chunks` (passages), `/api/search/ask` (streaming), `/api/search/ask/simple` |
 | Transformations | `/api/transformations`, `/api/transformations/execute`, `/api/transformations/default-prompt` |
 | Models and providers | `/api/models`, `/api/models/defaults`, `/api/models/sync`, `/api/models/auto-assign`, `/api/providers` |
 | Credentials | `/api/credentials`, `/api/credentials/{id}/test`, `/api/credentials/{id}/discover`, `/api/credentials/{id}/register-models`, `/api/credentials/migrate-*` |
@@ -79,6 +79,22 @@ curl -N http://localhost:5055/api/search/ask \
 ```
 
 Check `/docs` for the exact request fields.
+
+Notebook chat (`POST /api/chat/execute/stream`) sends `ai_message` deltas, then `complete` or `error`. When the request context has `search_sources`, the first event is `retrieval`: `{"type": "retrieval", "mode_used": "hybrid_rerank" | "vector" | "bm25" | "none", "chunks": [{"id", "source_id", "order", "score"}], "timings_ms": {...}}`, plus `"fallback": "full content"` when nothing was found and the sources' full text was used instead. Clients should ignore event types they don't know.
+
+## Chat context and passage search
+
+`POST /api/chat/context` takes a status per source: `"not in context"`, `"insights"`, `"full content"` or `"search"`. A `"search"` source with embedded chunks is returned under `context.search_sources` (ids only, no text, not counted in `token_count`); one without chunks falls back to `"full content"`. Send that context to `/api/chat/execute/stream` and the API retrieves the passages most relevant to each question from those sources (only sources linked to the session's notebook) and adds them to the system prompt ([ADR-014](decisions/ADR-014-chat-hybrid-retrieval.md)).
+
+`POST /api/search/chunks` exposes the same retrieval:
+
+```bash
+curl http://localhost:5055/api/search/chunks \
+  -H "Content-Type: application/json" \
+  -d '{"query": "what are the conclusions", "notebook_id": "notebook:...", "mode": "auto", "limit": 8}'
+```
+
+`notebook_id` and/or `source_ids` set the scope (one is required; both = intersection). `mode`: `auto` (the chat path: vector + BM25 candidates reranked when a reranker is configured, otherwise vector), `vector`, `bm25` or `hybrid` (RRF; reranked only with `"rerank": true`). `"rerank": false` turns the reranker off for `auto`. `limit` 1-50 (default 8), `candidates` 1-100 (default 20). Response: `{"results": [{"id", "source_id", "source_title", "order", "content", "score", "ranks"}], "timings_ms", "mode_used"}`. Empty query or no scope → 400.
 
 ## Errors
 

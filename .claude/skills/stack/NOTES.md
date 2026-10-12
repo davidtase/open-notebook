@@ -1,5 +1,6 @@
 # Env quirks (1 line each, newest bottom)
-- MI210 = gfx90a: AITER off (VLLM_ROCM_USE_AITER=0). No FP8 compute. Keep --enforce-eager.
+- MI210 = gfx90a: AITER off (VLLM_ROCM_USE_AITER=0). No FP8 compute.
+- vLLM HIP graphs FULL_DECODE_ONLY (no inductor) ok on gfx90a+Gemma4: decode 74 tok/s (eager 18), same greedy text. Fallback LLM_COMPILE_ARGS=--enforce-eager. Inductor default changes GELU → text drift.
 - Never set CUDA_VISIBLE_DEVICES or ROCR_VISIBLE_DEVICES with HIP_VISIBLE_DEVICES: double filter → no GPU or wrong GPU.
 - 8000/8001 owned by pdf-rag + nomic vllm (other apps, no kill) → ours surreal 8010, llm 8011.
 - Speaches model download: `POST /v1/models/<id>` works (verified 2026-10-11).
@@ -15,3 +16,9 @@
 - Stale command fix (user ok): curl -XPOST 127.0.0.1:8010/sql -u user:pw -H 'surreal-ns: open_notebook' -H 'surreal-db: open_notebook' -H 'Accept: application/json' -d "UPDATE command:<id> SET status='failed', error_message='stale';" (command table has name/args/status; no created in SELECT * OMIT result).
 - Worker start runs commands/worker_startup.py: embed_source jobs left 'running' -> failed (log 'Marked N embed_source job(s)'). Manual UPDATE no longer needed after worker restart.
 - Embed EMBED_THREADS=32 (F0d); GPU embed rejected: needs LLM_GPU_UTIL ≤0.87.
+- Next.js /api rewrite gzips + buffers SSE when browser sends Accept-Encoding → backend SSE needs `Cache-Control: no-cache, no-transform` (SSE_HEADERS in api/routers/_chat_shared.py). curl w/o --compressed hides it.
+- `npm run build` while web (next dev) runs clobbers shared `frontend/.next` → `ops/stack.sh down web`, build, `rm -rf frontend/.next`, `ops/stack.sh up web`.
+- F2 spike: rerankers in HF_HOME=/model; CPU 20 pairs@512 32thr: MiniLM-L6 0.33s, mMiniLMv2-L12 0.68s, Qwen3-Reranker-0.6B fp32 17.9s (+11GB RSS).
+- F2 spike 2 (50 Q, 3 src): RRF top20 -> mMiniLMv2-L12 MRR 0.697 vs vector 0.630 -> RERANK_MODEL default ON. Model already in HF_HOME=/model; else `HF_HOME=/model /opt/notebook-ops/venv-embed/bin/huggingface-cli download cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`.
+- App reranker env (OPEN_NOTEBOOK_RERANKER_*) comes from ops/env.sh at api start -> restart api after changing RERANK_MODEL. `RERANK_MODEL= ops/stack.sh restart embed` = rerank off (503) test, chat falls back to vector.
+- Playwright not in project venv: `uv run --with playwright python script.py` (chrome channel).

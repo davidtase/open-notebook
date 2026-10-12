@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Notebook chat can be expanded to fill the window.** A button in the chat header switches it to full screen and back; **Esc** also restores the layout. The conversation, including an answer still streaming, is kept across the switch
+- **Notebook chat can search the selected sources and send only the most relevant passages** (semantic + keyword search with a local reranker) instead of whole documents; toggle **Search passages** in the chat context bar. Turned off, Full sources are sent whole as before. Passages are also available via `POST /api/search/chunks`, and the chat stream starts with a `retrieval` event listing the passages used. The reranker is optional and configured with `OPEN_NOTEBOOK_RERANKER_*` variables; without one, search uses semantic ranking only
 
 ### Changed
 - **Documentation rewritten against the code.** Every page under `docs/` was checked against v1.15.0 and rewritten where it described an older or imagined product (#1458, #1459, #1460, #1461):

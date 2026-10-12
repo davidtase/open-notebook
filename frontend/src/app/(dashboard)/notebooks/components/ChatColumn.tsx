@@ -2,6 +2,7 @@
 
 import { useMemo } from 'react'
 import { useNotebookChat } from '@/lib/hooks/use-notebook-chat'
+import { useChatRetrievalStore } from '@/lib/stores/chat-retrieval-store'
 import { useNotes } from '@/lib/hooks/use-notes'
 import { ChatPanel } from '@/components/sources/ChatPanel'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
@@ -41,6 +42,9 @@ export function ChatColumn({
     contextSelections
   })
 
+  const searchPassages = useChatRetrievalStore((state) => state.searchPassages)
+  const setSearchPassages = useChatRetrievalStore((state) => state.setSearchPassages)
+
   // Calculate context stats for indicator
   const contextStats = useMemo(() => {
     let sourcesInsights = 0
@@ -70,9 +74,11 @@ export function ChatColumn({
       sourcesFull,
       notesCount,
       tokenCount: chat.tokenCount,
-      charCount: chat.charCount
+      charCount: chat.charCount,
+      searchPassages,
+      onSearchPassagesChange: setSearchPassages
     }
-  }, [sources, notes, contextSelections, chat.tokenCount, chat.charCount])
+  }, [sources, notes, contextSelections, chat.tokenCount, chat.charCount, searchPassages, setSearchPassages])
 
   // Show loading state while sources/notes are being fetched
   if (sourcesLoading || notesLoading) {

@@ -7,6 +7,7 @@ import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { chatApi } from '@/lib/api/chat'
 import { readSseEvents } from '@/lib/utils/sse'
+import { useChatRetrievalStore } from '@/lib/stores/chat-retrieval-store'
 import { QUERY_KEYS } from '@/lib/api/query-client'
 import {
   NotebookChatMessage,
@@ -37,6 +38,9 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
   const [charCount, setCharCount] = useState<number>(0)
   // Pending model override for when user changes model before a session exists
   const [pendingModelOverride, setPendingModelOverride] = useState<string | null>(null)
+  // "Search passages" ON: Full sources are searched per question (only the
+  // most relevant passages reach the model) instead of sent whole.
+  const searchPassages = useChatRetrievalStore((state) => state.searchPassages)
 
   // Fetch sessions for this notebook
   const {
@@ -147,7 +151,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
       if (mode === 'insights') {
         context_config.sources[source.id] = 'insights'
       } else if (mode === 'full') {
-        context_config.sources[source.id] = 'full content'
+        context_config.sources[source.id] = searchPassages ? 'search' : 'full content'
       } else {
         context_config.sources[source.id] = 'not in'
       }
@@ -174,7 +178,7 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
     setCharCount(response.char_count)
 
     return response.context
-  }, [notebookId, sources, notes, contextSelections])
+  }, [notebookId, sources, notes, contextSelections, searchPassages])
 
   // Send message; the answer streams in token by token (SSE)
   const sendMessage = useCallback(async (message: string, modelOverride?: string) => {

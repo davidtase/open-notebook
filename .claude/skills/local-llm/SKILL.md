@@ -9,6 +9,7 @@ Endpoints (OpenAI API, no key, values in ops/env.sh):
 |---|---|---|---|
 | LLM | http://127.0.0.1:8011/v1 | local-llm (= google/gemma-4-26B-A4B-it bf16) | vLLM ROCm, GPU |
 | embed | http://127.0.0.1:8002/v1 | local-embed (= Qwen/Qwen3-Embedding-0.6B, 1024 dim) | CPU |
+| rerank | POST http://127.0.0.1:8002/v1/rerank | cross-encoder/mmarco-mMiniLMv2-L12-H384-v1 (RERANK_MODEL, empty = off/503) | CPU, in embed server, +1 GB, 20 pairs ~0.7 s |
 | TTS | http://127.0.0.1:8969/v1 | speaches-ai/Kokoro-82M-v1.0-ONNX | CPU |
 | STT | http://127.0.0.1:8969/v1 | Systran/faster-whisper-small | CPU |
 
@@ -24,7 +25,7 @@ New AI code in app:
 - Timeout ESPERANTO_LLM_TIMEOUT=600.
 
 GPU budget (1x MI210 64GB):
-- Gemma 26B bf16 ≈ 48 GiB weights + KV, util 0.92 → ~5 GB left.
+- Gemma 26B bf16 ≈ 48 GiB weights + KV 7.29 GiB (199k tok) + HIP graphs 0.18 GiB, util 0.92 → ~5 GB left. Decode ~74 tok/s batch 1.
 - Rest CPU by default: embed, rerank, ASR, TTS, NLI verifier.
 - Want extra GPU model → measure free VRAM (`ops/stack.sh gpu`). No fit → CPU, or time-swap (stop llm, run, start llm). Never second GPU.
 

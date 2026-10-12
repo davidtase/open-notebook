@@ -1,7 +1,8 @@
 """Tiny OpenAI-compatible embedding server on CPU (keeps the GPU for the LLM).
 
 Run with the dedicated venv:  $OPS_HOME/venv-embed/bin/python ops/embed_server.py
-Endpoints: GET /health, GET /v1/models, POST /v1/embeddings (float or base64).
+Endpoints: GET /health, GET /v1/models, POST /v1/embeddings (float or base64),
+POST /v1/rerank (Jina/Cohere shape; only when RERANK_MODEL is set).
 """
 
 import base64
@@ -21,7 +22,7 @@ import torch  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi import FastAPI, HTTPException  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
-from sentence_transformers import SentenceTransformer  # noqa: E402
+from sentence_transformers import CrossEncoder, SentenceTransformer  # noqa: E402
 
 torch.set_num_threads(THREADS)
 
@@ -40,8 +41,17 @@ PRIORITY_MAX_TEXTS = int(os.environ.get("EMBED_PRIORITY_MAX_TEXTS", "2"))
 # request's slice waits, then the slice runs (no starvation under steady traffic).
 HIGH_BURST = max(1, int(os.environ.get("EMBED_HIGH_BURST", "3")))
 
+# Optional CPU cross-encoder reranker (F2). Empty = off (/v1/rerank -> 503).
+RERANK_MODEL = os.environ.get("RERANK_MODEL", "").strip()
+RERANK_MAX_LEN = int(os.environ.get("RERANK_MAX_LEN", "512"))
+
 model = SentenceTransformer(MODEL, device="cpu")
 model.max_seq_length = MAX_LEN
+reranker = (
+    CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN, device="cpu")
+    if RERANK_MODEL
+    else None
+)
 
 
 class PriorityLock:
@@ -132,6 +142,7 @@ def health() -> dict:
         "micro_batch": MICRO_BATCH,
         "priority_max_texts": PRIORITY_MAX_TEXTS,
         "high_burst": HIGH_BURST,
+        "rerank_model": RERANK_MODEL,
     }
 
 
@@ -165,6 +176,43 @@ def embeddings(req: EmbeddingRequest) -> dict:
         "data": data,
         "model": NAME,
         "usage": {"prompt_tokens": n_tokens, "total_tokens": n_tokens},
+    }
+
+
+class RerankRequest(BaseModel):
+    query: str
+    documents: list[str]
+    model: str | None = None
+    top_n: int | None = None
+    return_documents: bool = True
+
+
+@app.post("/v1/rerank")
+def rerank(req: RerankRequest) -> dict:
+    if reranker is None:
+        raise HTTPException(
+            status_code=503, detail="no rerank model (RERANK_MODEL unset)"
+        )
+    if not req.query.strip():
+        raise HTTPException(status_code=400, detail="query is empty")
+    if not req.documents:
+        raise HTTPException(status_code=400, detail="documents is empty")
+    pairs = [(req.query, d) for d in req.documents]
+    with _lock.hold(high=True):
+        scores = reranker.predict(pairs, batch_size=32, convert_to_numpy=True)
+    order = sorted(range(len(pairs)), key=lambda i: -float(scores[i]))
+    if req.top_n is not None and req.top_n > 0:
+        order = order[: req.top_n]
+    results = []
+    for i in order:
+        item: dict = {"index": i, "relevance_score": float(scores[i])}
+        if req.return_documents:
+            item["document"] = {"text": req.documents[i]}
+        results.append(item)
+    return {
+        "model": RERANK_MODEL,
+        "results": results,
+        "usage": {"total_tokens": 0},
     }
 
 

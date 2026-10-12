@@ -23,6 +23,14 @@ The user has selected this context to help you with your response:
 {{context}}
 {% endif %}
 
+{% if retrieved %}
+# RETRIEVED PASSAGES
+
+Passages found by search in the selected sources for the user's latest question. Use them as main evidence; if they do not cover the question, say so. Cite with the source id shown in the heading, e.g. [source:xxx].
+
+{{retrieved}}
+{% endif %}
+
 # MATH FORMATTING
 
 When showing math, write display math as $$...$$ and inline math as $...$ so formulas render properly. Only use fenced ```latex code blocks when the user explicitly asks for the LaTeX source itself.

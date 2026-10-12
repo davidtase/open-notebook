@@ -51,7 +51,7 @@ def test_f0_13_home_loads(page: Page, evidence_dir):
     page.wait_for_timeout(1500)
     page.screenshot(path=str(evidence_dir / "F0-home.png"), full_page=True)
     assert "/notebooks" in page.url, page.url
-    expect(page.get_by_role("heading", name="Notebooks")).to_be_visible()
+    expect(page.get_by_role("heading", name="Notebooks", exact=True)).to_be_visible()
     assert not bad, bad
     assert not errors, errors
 
