@@ -41,4 +41,4 @@ B<n> | <feature id> | sev:high|med|low | open
   got: ... (exact error line)
   evidence: .agents/evidence/<file>
 ```
-Status: open → fixed (executioner) → verified (tester) | reopen.
+Status: open → fixed (main session) → verified (tester) | reopen.

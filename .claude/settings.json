@@ -37,7 +37,17 @@
     ],
     "deny": [
       "Bash(git push:*)",
-      "Bash(docker:*)"
+      "Bash(docker:*)",
+      "Read(~/.ssh/**)",
+      "Read(~/.claude/.credentials.json)",
+      "Read(~/.git-credentials)",
+      "Bash(git reset *--hard*)",
+      "Bash(git checkout -- *)",
+      "Bash(git checkout .*)",
+      "Bash(git restore *)",
+      "Bash(git clean *)",
+      "Bash(git stash drop*)",
+      "Bash(git stash clear*)"
     ]
   },
   "hooks": {
@@ -48,6 +58,17 @@
           {
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/gpu_guard.py"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/ops/check_gate.sh",
+            "timeout": 90
           }
         ]
       }

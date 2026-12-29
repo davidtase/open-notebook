@@ -1,13 +1,11 @@
 # Agent team + local stack — setup
 
-Four Claude Code agents build this fork on one MI210 with a local Gemma 4 26B:
+One Claude Code session plus a tester build this fork on one MI210 with a local Gemma 4 26B:
 
 | Agent | Model | Job |
 |---|---|---|
-| orchestrator | Sonnet 5.5 (main session) | picks backlog items, routes work and bugs, talks to you |
-| planner | Opus 5.5, effort high | writes `.agents/plans/<id>.md`, no code |
-| executioner | Opus 5.5, effort high | implements, lints, tests, restarts services |
-| tester | Opus 5.5, effort high | checks every feature by API + headless Chrome, files bugs, verifies fixes |
+| orchestrator | your default model (main session) | plans, builds and fixes one backlog item at a time, talks to you |
+| tester | Opus 5.5, effort high | checks every feature by API + headless Chrome with fresh context, files bugs, verifies fixes |
 
 Prompts are written in "caveman" style to save tokens. All app AI work (embeddings, indexing, concept maps, podcast scripts) runs on the local models, never on Claude.
 
@@ -30,7 +28,9 @@ Claude Code must be installed and logged in inside the container (`claude` print
 - `ops/env.sh` → `ALLOWED_GPU`
 - `.claude/settings.json` → `env.ALLOWED_GPU` and `env.HIP_VISIBLE_DEVICES`
 
-A hook (`.claude/hooks/gpu_guard.py`) blocks agent commands that target another GPU, use tensor parallel > 1, change GPU state, or delete data dirs. Agents cannot edit the hook or settings.
+A hook (`.claude/hooks/gpu_guard.py`) blocks agent commands that target another GPU, use tensor parallel > 1, change GPU state, or delete data dirs. Agents cannot edit the hook or settings; changes there are yours to make.
+
+`ops/check_gate.sh` is a Stop hook: the session cannot end a turn while `python3 ops/check_repo.py` fails (it gives up and warns you after three tries). It runs only once it is listed under `hooks.Stop` in `.claude/settings.json`.
 
 ## 2. Ports 8000/8001 are taken
 
@@ -46,7 +46,7 @@ ops/stack.sh wire              # point Open Notebook at the local models
 ops/stack.sh status
 ```
 
-Or start Claude and say `go F0` — the agents do these steps.
+Or start Claude and say `go F0` — the session does these steps.
 
 | Service | Port | Runs on |
 |---|---|---|
@@ -102,11 +102,12 @@ CLAUDE.md                     imports AGENTS.md + .claude/RULES.md
 .claude/RULES.md              box rules for every agent
 .claude/settings.json         main agent, GPU env, permissions, guard hook
 .claude/hooks/gpu_guard.py    blocks other-GPU / multi-GPU / data deletion
-.claude/agents/               orchestrator, planner, executioner, tester
+.claude/agents/               orchestrator (main session), tester
 .claude/skills/stack/         start/stop/health (+ NOTES.md for learned quirks)
 .claude/skills/local-llm/     endpoints, GPU budget, how app code calls local models
 .claude/skills/feature-check/ tester checklist, bug format
-ops/                          env.sh, bootstrap.sh, stack.sh, serve_llm.sh, embed_server.py, wire_models.py
+ops/                          env.sh, bootstrap.sh, stack.sh, serve_llm.sh, embed_server.py, wire_models.py,
+                              check_repo.py (fast checks), check_gate.sh (Stop hook)
 .agents/                      backlog, plans, bugs, log
 ```
 
