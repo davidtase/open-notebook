@@ -11,10 +11,10 @@ Prompts are written in "caveman" style to save tokens. All app AI work (embeddin
 
 ## 0. Put the files in your fork
 
-From your laptop, copy the zip into the container, then unpack it at the repo root (made against upstream commit `a0f6f30`):
+From your laptop, copy the zip into the container, then unpack it at the repo root (made against upstream commit `a0f6f30`; placeholders are explained in section 4):
 
 ```bash
-scp -J djorge@ssh.csc.gob.ar -P 2322 notebook-agents.zip root@sputnik.local:/app/
+scp -J <jump-user>@<jump-host> -P <port> notebook-agents.zip <user>@<host>:/app/
 # inside the container
 cd /app && git clone https://github.com/djorgeext/open-notebook.git && cd open-notebook
 unzip -o ../notebook-agents.zip        # no unzip? python3 -m zipfile -e ../notebook-agents.zip . && chmod +x ops/*.sh ops/*.py .claude/hooks/*.py
@@ -61,23 +61,23 @@ If the LLM runs out of memory: lower `LLM_MAX_LEN` (65536 → 32768) in `ops/env
 
 ## 4. Open the app in your browser
 
-On your laptop, open a tunnel (keep it running):
+On your laptop, open a tunnel (keep it running). `<user>`, `<host>` and `<port>` are the SSH login, name and SSH port of the container; `<jump-user>` and `<jump-host>` are the login and name of the jump host in front of it. No jump host: drop `-J ...` (and `ProxyJump` below).
 
 ```bash
-ssh -J djorge@ssh.csc.gob.ar -p 2322 -N \
-  -L 3000:127.0.0.1:3000 -L 5055:127.0.0.1:5055 root@sputnik.local
+ssh -J <jump-user>@<jump-host> -p <port> -N \
+  -L 3000:127.0.0.1:3000 -L 5055:127.0.0.1:5055 <user>@<host>
 ```
 
-Then browse **http://localhost:3000** (API docs: http://localhost:5055/docs). Forward **both** 3000 and 5055: the browser calls the API directly at `<host>:5055` (auto-detected by `/config`), not through the `/api` proxy, so with only 3000 forwarded the UI shows "Unable to Connect to API Server".
+Then browse **http://localhost:3000** (API docs: http://localhost:5055/docs). Forward **both** 3000 and 5055: the browser calls the API directly on port 5055 of the host in its address bar, `localhost:5055` here (auto-detected by `/config`), not through the `/api` proxy, so with only 3000 forwarded the UI shows "Unable to Connect to API Server".
 
 Optional `~/.ssh/config` so `ssh notebook` gives you a shell and the tunnel at once:
 
 ```
 Host notebook
-  HostName sputnik.local
-  Port 2322
-  User root
-  ProxyJump djorge@ssh.csc.gob.ar
+  HostName <host>
+  Port <port>
+  User <user>
+  ProxyJump <jump-user>@<jump-host>
   LocalForward 3000 127.0.0.1:3000
   LocalForward 5055 127.0.0.1:5055
   ServerAliveInterval 30

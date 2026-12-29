@@ -18,6 +18,7 @@ from pathlib import Path
 import httpx
 import pytest
 from conftest import API, ROOT
+from private_tokens import token_pattern, user_prefix_pattern
 
 README = (ROOT / "README.md").read_text()
 FORK = README.split("## This fork", 1)[1].split("## A private, multi-model", 1)[0]
@@ -53,7 +54,11 @@ def mutate(copy: Path, rel: str, fn: Callable[[str], str]) -> Callable[[], None]
     p = copy / rel
     old = p.read_text()
     p.write_text(fn(old))
-    return lambda: p.write_text(old)
+
+    def restore() -> None:
+        p.write_text(old)
+
+    return restore
 
 
 def check_repo(copy: Path) -> subprocess.CompletedProcess[str]:
@@ -80,9 +85,11 @@ def test_readme_adds_match_backlog_done() -> None:
 
 
 def test_readme_no_private_names() -> None:
-    bad = re.findall(
-        r"[\w.-]+@[\w-]+\.[\w.]+|\.local\b|\bdjorge\w*|\bsputnik\b", README
-    )
+    # old private values read from git history, never written here (B25)
+    bad = re.findall(r"[\w.-]+@[\w-]+\.[\w.]+|\.local\b", README)
+    for pat in (token_pattern(), user_prefix_pattern()):
+        if pat is not None:
+            bad += pat.findall(README)
     assert bad == []
 
 
