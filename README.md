@@ -52,6 +52,69 @@
   <a href="https://zdoc.app/zh/lfnovo/open-notebook">中文</a>
 </div>
 
+## This fork
+
+Open Notebook running fully local on one AMD MI210 (ROCm): the language model runs on the GPU, everything else on the CPU, and no app AI call leaves the machine. It is developed with Claude Code. Everything outside this section is the upstream project's README, including the links above.
+
+### What this fork adds
+
+- **Local AI stack**: Gemma 4 26B on vLLM, Qwen3 embeddings, Kokoro speech and Whisper transcription, started with one script
+- **Streaming chat**: answers appear word by word in notebook and source chat
+- **Passage search in chat**: keyword + vector search with a local reranker sends the most relevant passages instead of whole documents (about 3.8k prompt tokens instead of 25k on our test notebook)
+- **Full-screen notebook chat**: a button expands the chat, Esc restores it
+- **Reliable embedding**: Embed Content shows progress and errors, never queues the same job twice, and recovers after a worker restart
+
+Details are in the [CHANGELOG](CHANGELOG.md). In progress: exact-quote citations in chat. Planned work, such as concept maps, study tools and data tables, is in [.agents/BACKLOG.md](.agents/BACKLOG.md).
+
+### Run it locally
+
+Install [vLLM](https://docs.vllm.ai/) with ROCm support first; the bootstrap script only checks that it is there. The default model, `google/gemma-4-26B-A4B-it`, fills most of a 64 GB GPU.
+
+```bash
+bash ops/bootstrap.sh        # first time: tools, dependencies, .env
+ops/stack.sh up              # start everything; the language model takes minutes to load
+ops/stack.sh speech-models   # first time: download the speech models
+ops/stack.sh wire            # first time: register the local models in the app
+ops/stack.sh status
+```
+
+| Service | Port | Runs on |
+|---|---|---|
+| Web UI | 3000 | CPU |
+| API | 5055 | CPU |
+| SurrealDB | 8010 | CPU |
+| Language model (vLLM) | 8011 | GPU |
+| Embeddings and reranker | 8002 | CPU |
+| Speech | 8969 | CPU |
+
+Services listen on 127.0.0.1. From another computer, forward ports 3000 **and** 5055 over SSH, then open <http://localhost:3000>:
+
+```bash
+ssh -N -L 3000:127.0.0.1:3000 -L 5055:127.0.0.1:5055 <user>@<host>
+```
+
+Setup details, GPU selection and troubleshooting: [AGENTS_SETUP.md](AGENTS_SETUP.md). The Docker quick start further down installs the upstream app, without this stack.
+
+### Work on it with Claude Code
+
+Run `claude` in the repository. The main session plans and builds one backlog item at a time; a separate tester agent then checks it in the running app.
+
+| Say | What happens |
+|---|---|
+| `status` | Where the backlog and the stack stand |
+| `next` | Builds the next item in the backlog |
+| `do F5` | Builds that item |
+| `add feature: <idea>` | Adds it to the backlog |
+
+| Path | Contents |
+|---|---|
+| `ops/` | Stack scripts, settings (`env.sh`) and repo checks (`check_repo.py`) |
+| `.agents/` | Backlog, plans, bugs and log |
+| `.claude/` | Rules, agents, skills and the hook that keeps commands on the allowed GPU |
+| `e2e/` | End-to-end tests against the running app |
+
+The way of working is adapted from [job-search-template](https://github.com/davidtase/job-search-template) (MIT, see [third-party notices](docs/7-DEVELOPMENT/THIRD_PARTY_NOTICES.md)).
+
 ## A private, multi-model, 100% local, full-featured alternative to Notebook LM
 
 ![New Notebook](docs/assets/asset_list.png)
@@ -264,12 +327,6 @@ Explore [GitHub Discussions](https://github.com/lfnovo/open-notebook/discussions
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 
-## 📖 Need Help?
-- **🤖 AI Installation Assistant**: We have a [CustomGPT built to help you install Open Notebook](https://chatgpt.com/g/g-68776e2765b48191bd1bae3f30212631-open-notebook-installation-assistant) - it will guide you through each step!
-- **New to Open Notebook?** Start with our [Getting Started Guide](docs/0-START-HERE/index.md)
-- **Need installation help?** Check our [Installation Guide](docs/1-INSTALLATION/index.md)
-- **Want to see it in action?** Try our [Quick Start Tutorial](docs/0-START-HERE/index.md)
-
 ## 🤝 Community & Contributing
 
 ### Join the Community
@@ -296,14 +353,6 @@ See our [Contributing Guide](CONTRIBUTING.md) for detailed information on how to
 ## 📄 License
 
 Open Notebook is MIT licensed. See the [LICENSE](LICENSE) file for details.
-
-
-**Community Support**:
-- 💬 [Discord Server](https://discord.gg/37XJPXfz2w) - Get help, share ideas, and connect with users
-- 𝕏 [Follow @lfnovo on X](https://x.com/lfnovo) - Project updates and news from the maintainer
-- 💡 [GitHub Discussions](https://github.com/lfnovo/open-notebook/discussions) - Ask questions and shape ideas
-- 🐛 [GitHub Issues](https://github.com/lfnovo/open-notebook/issues) - Report reproducible bugs and find approved work
-- 🌐 [Website](https://www.open-notebook.ai) - Learn more about the project
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
