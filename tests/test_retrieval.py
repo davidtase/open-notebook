@@ -21,6 +21,7 @@ from open_notebook.utils.retrieval import (
     RetrievalResult,
     RetrievedChunk,
     format_passages,
+    label_passages,
     query_terms,
     retrieve_chunks,
     rrf,
@@ -100,9 +101,32 @@ def test_format_passages_groups_by_source_in_rank_order():
         RetrievedChunk("e3", "source:b", "B", 2, "two", 0.7),
     ]
     text = format_passages(chunks)
-    assert text.index("## [source:b] B") < text.index("## [source:a] A")
-    assert text.index("(passage 2) two") < text.index("(passage 7) seven")
-    assert "(passage 3) three" in text
+    assert text.index("## B [source:b]") < text.index("## A [source:a]")
+    assert text.index("[P1]\ntwo") < text.index("[P2]\nseven")
+    assert "[P3]\nthree" in text
+    assert "passage" not in text.lower()
+
+
+def test_label_passages_source_rank_then_doc_order():
+    chunks = [
+        RetrievedChunk("e1", "source:b", "B", 7, "seven", 0.9),
+        RetrievedChunk("e2", "source:a", "A", 3, "three", 0.8),
+        RetrievedChunk("e3", "source:b", "B", 2, "two", 0.7),
+        RetrievedChunk("e4", "source:a", "A", None, "none", 0.6),
+    ]
+    labeled = label_passages(chunks)
+    assert [(lab, c.id) for lab, c in labeled] == [
+        ("P1", "e3"),
+        ("P2", "e1"),
+        ("P3", "e2"),
+        ("P4", "e4"),
+    ]
+
+
+def test_format_passages_keeps_content_verbatim():
+    content = "  Line one,\n  line  two ﬁ.  "
+    text = format_passages([RetrievedChunk("e1", "source:a", None, 0, content, 1.0)])
+    assert text == "## Untitled source [source:a]\n\n[P1]\n" + content.strip()
 
 
 @pytest.mark.asyncio
@@ -361,7 +385,7 @@ def test_chat_stream_search_sources_retrieval_event_first(client):
     args = retrieve.await_args
     assert args is not None
     assert args.args[1] == ["source:a"]
-    assert "(passage 4) passage text" in seen[0]["retrieved"]
+    assert "[P1]\npassage text" in seen[0]["retrieved"]
     assert "search_sources" not in seen[0]["context"]
 
 

@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from open_notebook.database.repository import ensure_record_id, repo_query
 from open_notebook.domain.notebook import ChatSession, Source
 from open_notebook.exceptions import OpenNotebookError
+from open_notebook.utils.citations import MessageCitations
 from open_notebook.utils.error_classifier import classify_error
 from open_notebook.utils.graph_utils import stream_chat_turn
 
@@ -47,6 +48,10 @@ class ChatMessage(BaseModel):
     type: str = Field(..., description="Message type (human|ai)")
     content: str = Field(..., description="Message content")
     timestamp: Optional[str] = Field(None, description="Message timestamp")
+    citations: Optional[MessageCitations] = Field(
+        None,
+        description="Verified quotes of an answer built on retrieved passages (F4)",
+    )
 
 
 class SuccessResponse(BaseModel):
@@ -99,6 +104,20 @@ async def get_verified_source_session(
     return full_source_id, source, full_session_id, session
 
 
+def message_citations(msg: Any) -> Optional[MessageCitations]:
+    """Citations stored on an AI message (``additional_kwargs["citations"]``)."""
+    if getattr(msg, "type", None) != "ai":
+        return None
+    raw = (getattr(msg, "additional_kwargs", None) or {}).get("citations")
+    if not raw:
+        return None
+    try:
+        return MessageCitations.model_validate(raw)
+    except Exception as e:
+        logger.warning(f"Ignoring invalid stored citations: {e!r}")
+        return None
+
+
 def extract_chat_messages(raw_messages: Iterable[Any]) -> List[ChatMessage]:
     """Convert LangGraph/LangChain state messages into `ChatMessage` models."""
     messages: List[ChatMessage] = []
@@ -109,6 +128,7 @@ def extract_chat_messages(raw_messages: Iterable[Any]) -> List[ChatMessage]:
                 type=msg.type if hasattr(msg, "type") else "unknown",
                 content=msg.content if hasattr(msg, "content") else str(msg),
                 timestamp=None,  # LangChain messages don't have timestamps by default
+                citations=message_citations(msg),
             )
         )
     return messages

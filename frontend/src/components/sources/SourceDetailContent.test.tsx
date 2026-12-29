@@ -9,6 +9,7 @@ import { embeddingApi } from '@/lib/api/embedding'
 import { QUERY_KEYS } from '@/lib/api/query-client'
 import { SourceDetailResponse } from '@/lib/types/api'
 import { toast } from 'sonner'
+import { useCitationHighlightStore } from '@/lib/stores/citation-highlight-store'
 
 // useTranslation is mocked globally in setup.ts (t returns the key string)
 
@@ -397,6 +398,89 @@ describe('SourceDetailContent', () => {
 
       await waitFor(() => expect(toast.success).toHaveBeenCalledWith('sources.embeddingDone'))
       await waitFor(() => expect(screen.queryByText('sources.notEmbeddedAlert')).not.toBeInTheDocument())
+    })
+  })
+
+  describe('chat citation highlight (F4)', () => {
+    it('shows the cited passage with the quote marked, consumes the store target', async () => {
+      mockSourcesGet.mockResolvedValue({
+        ...loadedSource,
+        full_text: 'Intro. The detector resolution improves with energy. End.',
+      })
+      act(() =>
+        useCitationHighlightStore.getState().set({
+          sourceId: loadedSource.id,
+          passage: 'Intro. The detector resolution improves with energy.',
+          start: 7,
+          end: 52,
+          quote: 'The detector resolution improves with energy.',
+        })
+      )
+      const view = renderContent(undefined, loadedSource.id)
+      const callout = await screen.findByTestId('cited-passage')
+      expect(callout).toHaveTextContent('sources.citedPassage')
+      expect(callout.querySelector('mark.citation')?.textContent).toBe(
+        'The detector resolution improves with energy.'
+      )
+      // quote found in the rendered document -> no "not in view" note
+      await waitFor(() =>
+        expect(screen.queryByText('sources.quoteNotInView')).not.toBeInTheDocument()
+      )
+      expect(useCitationHighlightStore.getState().target).toBeNull()
+      view.unmount()
+    })
+
+    it('keeps the document DOM when the panel re-renders (B26)', async () => {
+      mockSourcesGet.mockResolvedValue({ ...loadedSource, full_text: 'Stable document text.' })
+      const view = renderContent(undefined, loadedSource.id)
+      const node = await screen.findByText('Stable document text.')
+      act(() =>
+        useCitationHighlightStore.getState().set({ sourceId: loadedSource.id, passage: 'Stable' })
+      )
+      await screen.findByTestId('cited-passage')
+      expect(node.isConnected).toBe(true)
+      view.unmount()
+    })
+
+    it('marks the right span after characters outside the BMP', async () => {
+      mockSourcesGet.mockResolvedValue({ ...loadedSource, full_text: 'Doc.' })
+      act(() =>
+        useCitationHighlightStore.getState().set({
+          sourceId: loadedSource.id,
+          passage: 'Let \u{1D465}\u{1D466} be the energy. End.',
+          start: 7,
+          end: 21,
+          quote: 'be the energy.',
+        })
+      )
+      renderContent(undefined, loadedSource.id)
+      const callout = await screen.findByTestId('cited-passage')
+      expect(callout.querySelector('mark.citation')?.textContent).toBe('be the energy.')
+    })
+
+    it('notes when the quote is not in the rendered document', async () => {
+      mockSourcesGet.mockResolvedValue({ ...loadedSource, full_text: 'Something else entirely.' })
+      act(() =>
+        useCitationHighlightStore.getState().set({
+          sourceId: loadedSource.id,
+          passage: 'Missing passage text here.',
+        })
+      )
+      renderContent(undefined, loadedSource.id)
+      const callout = await screen.findByTestId('cited-passage')
+      expect(callout.querySelector('mark.citation')?.textContent).toBe('Missing passage text here.')
+      expect(await screen.findByText('sources.quoteNotInView')).toBeInTheDocument()
+    })
+
+    it('ignores a target for another source', async () => {
+      mockSourcesGet.mockResolvedValue(loadedSource)
+      act(() =>
+        useCitationHighlightStore.getState().set({ sourceId: 'source:other', passage: 'x' })
+      )
+      renderContent(undefined, loadedSource.id)
+      await screen.findByText('Loaded source')
+      expect(screen.queryByTestId('cited-passage')).toBeNull()
+      act(() => useCitationHighlightStore.getState().clear())
     })
   })
 })

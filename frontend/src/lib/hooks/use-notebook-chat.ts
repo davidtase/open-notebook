@@ -11,6 +11,7 @@ import { useChatRetrievalStore } from '@/lib/stores/chat-retrieval-store'
 import { QUERY_KEYS } from '@/lib/api/query-client'
 import {
   NotebookChatMessage,
+  MessageCitations,
   CreateNotebookChatSessionRequest,
   UpdateNotebookChatSessionRequest,
   SourceListResponse,
@@ -253,6 +254,17 @@ export function useNotebookChat({ notebookId, sources, notes, contextSelections 
               prev.map(msg => msg.id === aiMessageId ? { ...msg, content } : msg)
             )
           }
+        } else if (data.type === 'citations') {
+          // Verified quotes (F4); the session refetch below brings the same
+          // data with the saved message.
+          const { type: _type, message_id: _messageId, ...citations } = data
+          void _type
+          void _messageId
+          setMessages(prev =>
+            prev.map(msg => msg.id === aiMessageId
+              ? { ...msg, citations: citations as MessageCitations }
+              : msg)
+          )
         } else if (data.type === 'error') {
           throw new Error(data.message || 'Stream error')
         } else if (data.type === 'complete') {

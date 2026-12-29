@@ -95,7 +95,12 @@ def _phase_turn(sid: str, ctx: dict) -> dict:
         "first_ai": t.get("first_ai"),
         "total": t.get("total"),
         "prompt_tokens": t.get("prompt_tokens"),
-        "cites": f"source:{SRC.split(':')[1]}" in t.get("text", ""),
+        # F4: search turns cite quote-first; source id lives in citations event
+        "cites": any(
+            e["type"] == "citations"
+            and any(q.get("source_id") == SRC for q in e.get("quotes", []))
+            for e in t.get("events", [])
+        ),
         "text": t.get("text", "")[:300],
         "warnings": [ln[-220:] for ln in log.splitlines() if "WARNING" in ln],
         "http_5xx": re.findall(r'" 5\d\d', log),

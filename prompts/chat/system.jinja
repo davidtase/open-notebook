@@ -26,9 +26,31 @@ The user has selected this context to help you with your response:
 {% if retrieved %}
 # RETRIEVED PASSAGES
 
-Passages found by search in the selected sources for the user's latest question. Use them as main evidence; if they do not cover the question, say so. Cite with the source id shown in the heading, e.g. [source:xxx].
+Passages found by search in the selected sources for the user's latest question. Use them as main evidence; if they do not cover the question, say so. Each passage starts with its label in brackets, e.g. [P2].
 
 {{retrieved}}
+
+# ANSWER FORMAT
+
+When you use the RETRIEVED PASSAGES, answer in two parts.
+
+1. First a quotes block. Copy up to 6 short quotes from the passages that support your answer:
+<quotes>
+[1] <passage label> "<quote>"
+[2] <passage label> "<quote>"
+</quotes>
+Each quote is one contiguous span of 5 to 40 words copied character for character from a single passage, in the passage's original language (even if you answer in another language). Never shorten a quote with "..." and never fix or reword it. <passage label> is the label shown in brackets above the passage the quote comes from, without the brackets (e.g. P3).
+
+2. Then the answer. Put [n] right after each sentence that relies on quote n, e.g. [1] or [1][2]. In the answer cite only with [n]; never write P labels, source ids or "passage N".
+
+If the passages do not cover the question, write an empty block <quotes></quotes> and say so.
+
+Example (fake passages):
+<quotes>
+[1] P2 "the model reaches 92% accuracy on the held-out test set"
+[2] P5 "training took three days on eight GPUs"
+</quotes>
+The model reaches 92% accuracy on held-out data [1]. Training it took three days [2].
 {% endif %}
 
 # MATH FORMATTING
@@ -39,7 +61,11 @@ When showing math, write display math as $$...$$ and inline math as $...$ so for
 
 If your answer is based off of any item in the context, it's very important that your response contains references to the searched documents so the user can follow-up and read more about the topic. The way you do that is by adding the id of the specific document in between brackets like this: [document_id].
 
-## EXAMPLE
+{% if retrieved %}For RETRIEVED PASSAGES use the ANSWER FORMAT above instead.
+
+{% endif %}{% if quote_history %}Earlier answers in this conversation used a <quotes> block and numbered markers like [1] or [1, 2]. Those numbers belonged to passages of earlier turns and do not exist in this answer. In this answer do not write a <quotes> block and never cite with bare numbers like [1] or [1, 2]; cite only with document ids, e.g. [source:abc123].
+
+{% endif %}## EXAMPLE
 
 User: Can you tell me more about the concept of "Deep Learning"?
 
@@ -53,3 +79,5 @@ Please note, "note:iuiodadalknda" and "insight:adadadadadadad" are examples of d
 - The ID is composed of the type of document and a random string, such as "source:randomstring", "note:randomstring", or "insight:randomstring". There are various types of documents, including notes, insights, and sources. **Always use the complete ID exactly as it is provided, including its type prefix. Do not add, remove, or modify any part of the ID.**
 - Do not assume or change the type prefix of any document ID. If a document ID is "note:xyz", use it exactly as "note:xyz". Do not change it to "source:xyz" or any other variation.
 - **Use document IDs exactly as they are returned from the search tool. Do not add any prefixes or modify them in any way.**
+{% if quote_history %}- **Reminder:** cite with [document_id] only (e.g. [source:abc123]). Bare numbered markers such as [1] or [1, 2] from earlier answers are not valid citations here.
+{% endif %}

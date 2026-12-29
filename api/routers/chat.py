@@ -28,6 +28,7 @@ from open_notebook.exceptions import (
 )
 from open_notebook.graphs.chat import graph as chat_graph
 from open_notebook.utils import token_count
+from open_notebook.utils.citations import MessageCitations, build_citations
 from open_notebook.utils.context_builder import build_notebook_context
 from open_notebook.utils.graph_utils import (
     get_session_message_count,
@@ -501,6 +502,47 @@ def _turn_config(full_session_id: str, model_override: Optional[str]) -> Runnabl
     )
 
 
+async def _attach_citations(
+    full_session_id: str,
+    result_state: Dict[str, Any],
+    retrieval: Optional[RetrievalResult],
+) -> Optional[MessageCitations]:
+    """Verify the answer's quotes against this turn's passages and store them.
+
+    Saved on the AI message as ``additional_kwargs["citations"]`` (same
+    message id, content unchanged) via ``update_state``. Never raises: any
+    failure is logged and the turn goes on without citations.
+    """
+    if retrieval is None or not retrieval.chunks:
+        return None
+    try:
+        messages = result_state.get("messages") or []
+        if not messages or getattr(messages[-1], "type", None) != "ai":
+            return None
+        msg = messages[-1]
+        content = msg.content if isinstance(msg.content, str) else str(msg.content)
+        citations = await asyncio.to_thread(build_citations, content, retrieval.chunks)
+        updated = msg.model_copy(
+            update={
+                "additional_kwargs": {
+                    **(msg.additional_kwargs or {}),
+                    "citations": citations.model_dump(),
+                }
+            }
+        )
+        await asyncio.to_thread(
+            chat_graph.update_state,
+            RunnableConfig(configurable={"thread_id": full_session_id}),
+            {"messages": [updated]},
+            as_node="agent",
+        )
+        messages[-1] = updated
+        return citations
+    except Exception as e:
+        logger.warning(f"Could not build chat citations: {e!r}")
+        return None
+
+
 @router.post("/chat/execute", response_model=ExecuteChatResponse)
 async def execute_chat(request: ExecuteChatRequest):
     """Execute a chat request and get AI response."""
@@ -511,7 +553,7 @@ async def execute_chat(request: ExecuteChatRequest):
             state_values,
             user_message,
             model_override,
-            _retrieval,
+            retrieval,
         ) = await _prepare_chat_turn(request)
 
         # Execute chat graph in a thread so the synchronous LangGraph invoke
@@ -527,6 +569,7 @@ async def execute_chat(request: ExecuteChatRequest):
             _turn_config(full_session_id, model_override),
             user_message,
         )
+        await _attach_citations(full_session_id, result, retrieval)
 
         # Update session timestamp
         await session.save()
@@ -559,7 +602,8 @@ async def _stream_chat_events(
     model_override: Optional[str],
     retrieval: Optional[RetrievalResult] = None,
 ) -> AsyncGenerator[str, None]:
-    """SSE body for /chat/execute/stream: [retrieval], ai_message deltas, complete."""
+    """SSE body for /chat/execute/stream: [retrieval], ai_message deltas,
+    [citations], complete."""
     try:
         if retrieval is not None:
             yield sse_event(_retrieval_event(retrieval))
@@ -583,6 +627,16 @@ async def _stream_chat_events(
             if getattr(msg, "type", None) == "ai":
                 yield sse_event({"type": "ai_message", "content": msg.content})
 
+        citations = await _attach_citations(full_session_id, result, retrieval)
+        if citations is not None:
+            yield sse_event(
+                {
+                    "type": "citations",
+                    "message_id": result["messages"][-1].id,
+                    **citations.model_dump(),
+                }
+            )
+
         yield sse_event({"type": "complete"})
     except Exception as e:
         yield sse_error_event(e, "chat")
@@ -594,8 +648,11 @@ async def execute_chat_stream(request: ExecuteChatRequest):
 
     Events: ``{"type": "retrieval", "mode_used", "chunks", "timings_ms"}``
     first when "search" sources were retrieved, then
-    ``{"type": "ai_message", "content": <delta>}`` per token, then
-    ``{"type": "complete"}``; on failure ``{"type": "error", "message": ...}``.
+    ``{"type": "ai_message", "content": <delta>}`` per token, then (search
+    turns only) ``{"type": "citations", "message_id", "quotes", "passages",
+    "marker_map", "unresolved_markers", ...}`` (``MessageCitations``, also
+    saved on the message), then ``{"type": "complete"}``; on failure
+    ``{"type": "error", "message": ...}``.
     """
     try:
         (

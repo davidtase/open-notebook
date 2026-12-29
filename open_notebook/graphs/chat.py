@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sqlite3
 from typing import Annotated, Optional
 
@@ -8,6 +9,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from loguru import logger
 from typing_extensions import TypedDict
 
 from open_notebook.ai.provision import provision_langchain_model
@@ -30,9 +32,55 @@ class ThreadState(TypedDict):
     retrieved: Optional[str]
 
 
+DEFAULT_SEARCH_TEMPERATURE = 0.0
+
+
+def search_temperature() -> Optional[float]:
+    """Temperature for turns answered from retrieved passages (F4, ADR-015).
+
+    ``OPEN_NOTEBOOK_CHAT_SEARCH_TEMPERATURE``: unset -> 0.0; empty string ->
+    ``None`` (keep the provider default); invalid -> 0.0 with a warning.
+    """
+    raw = os.environ.get("OPEN_NOTEBOOK_CHAT_SEARCH_TEMPERATURE")
+    if raw is None:
+        return DEFAULT_SEARCH_TEMPERATURE
+    if not raw.strip():
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        logger.warning(
+            f"Invalid OPEN_NOTEBOOK_CHAT_SEARCH_TEMPERATURE={raw!r}, using 0.0"
+        )
+        return DEFAULT_SEARCH_TEMPERATURE
+
+
+def has_quote_history(messages: list) -> bool:
+    """True when an earlier AI answer used the quote-first format (F4).
+
+    A full-content turn after search turns would otherwise copy the bare
+    ``[n]`` markers from history (B20); the prompt then warns against it.
+    """
+    for msg in messages:
+        if getattr(msg, "type", None) != "ai":
+            continue
+        content = msg.content if isinstance(msg.content, str) else str(msg.content)
+        if "<quotes>" in content.lower():
+            return True
+    return False
+
+
 def call_model_with_messages(state: ThreadState, config: RunnableConfig) -> dict:
     try:
-        system_prompt = Prompter(prompt_template="chat/system").render(data=state)  # type: ignore[arg-type]
+        kwargs: dict = {"max_tokens": 8192}
+        prompt_data: dict = dict(state)
+        if state.get("retrieved"):
+            temperature = search_temperature()
+            if temperature is not None:
+                kwargs["temperature"] = temperature
+        else:
+            prompt_data["quote_history"] = has_quote_history(state.get("messages", []))
+        system_prompt = Prompter(prompt_template="chat/system").render(data=prompt_data)
         payload = [SystemMessage(content=system_prompt)] + state.get("messages", [])
         model_id = config.get("configurable", {}).get("model_id") or state.get(
             "model_override"
@@ -45,9 +93,7 @@ def call_model_with_messages(state: ThreadState, config: RunnableConfig) -> dict
             try:
                 asyncio.set_event_loop(new_loop)
                 return new_loop.run_until_complete(
-                    provision_langchain_model(
-                        str(payload), model_id, "chat", max_tokens=8192
-                    )
+                    provision_langchain_model(str(payload), model_id, "chat", **kwargs)
                 )
             finally:
                 new_loop.close()
@@ -65,12 +111,7 @@ def call_model_with_messages(state: ThreadState, config: RunnableConfig) -> dict
         except RuntimeError:
             # No event loop running, safe to use asyncio.run()
             model = asyncio.run(
-                provision_langchain_model(
-                    str(payload),
-                    model_id,
-                    "chat",
-                    max_tokens=8192,
-                )
+                provision_langchain_model(str(payload), model_id, "chat", **kwargs)
             )
 
         ai_message = with_token_streaming(model).invoke(payload, config=config)

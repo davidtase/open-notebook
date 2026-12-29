@@ -1,4 +1,4 @@
-# Bugs (tester add, executioner fix, tester verify). Format: skill feature-check.
+# Bugs (tester add, main session fix, tester verify). Format: skill feature-check.
 
 B1 | F0 | sev:med | verified
   cause: doc said only 3000 needed; /config auto-detect gives browser <host>:5055 direct. AGENTS_SETUP.md now says forward both 3000 + 5055 (13000 alt keeps 5055).
@@ -116,7 +116,10 @@ B13 | F0g (chat expand) | sev:low | open
   fix hint: while chatExpanded mark siblings of the overlay `inert` (sidebar + sources/notes columns + notebook header), or focus-trap the wrapper (e.g. Radix FocusScope, already a dep via Dialog). Restore on collapse.
   evidence: .agents/evidence/F0g-break-focus.txt, .agents/evidence/F0g-break-focus.png; test e2e/test_f0g_break.py::test_f0g_tab_focus_stays_in_overlay (xfail strict)
 
-B14 | F2 (chat search passages) | sev:low | open
+B14 | F2 (chat search passages) | sev:low | verified
+  re-verify (tester 2026-12-29): test_f2_break.py::test_b14_search_citation_plain_format pass (4 Q, bad_cites [] each, .agents/evidence/F2-b14-cites.txt); vitest source-references `[source:x, passage 25, 60]` / `#33` 4 pass; UI 8+ live answers, no `passage \d` / `#\d+]` / `[P\d` text (F4-ui-log.txt, F4-brk-*.json).
+  verify (tester 2026-10-13): e2e/test_f2_break.py::test_b14_search_citation_plain_format pass (4 Q, 0 bad cites, no xfail); vitest legacy `[source:x, passage 25, 60]` / `[source:x#33]` one chip; old pre-F4 session chat_session:hzav7xa73fptz8hucpl4 renders identical to pre-F4 UI (git HEAD frontend on :3100), e2e/test_f4_old_session_ui.py.
+  fix (F4): cause = prompt showed `(passage {order})` per chunk -> model copied it into cites. Passages now `[P1..Pn]` labels (no order/ids), quote-first [n] cites; source-references.tsx swallows legacy `, passage N` / `#N` (old saved msgs). Test e2e/test_f2_break.py::test_b14_search_citation_plain_format no longer xfail.
   repro: POST /api/chat/context {notebook_id: notebook:xjbd3y66892e47ubv4yn, context_config: {sources: {source:zucgy17nv5bwfw71ouj9: "search"}}} -> new session -> POST /api/chat/execute/stream "What are the conclusions of the experiment?" (also "What is this paper about?").
   expect: plan check 6: answer cites `[source:zucgy17nv5bwfw71ouj9]`.
   got: ~half of answers cite `[source:zucgy17nv5bwfw71ouj9, passage 33]`, `[source:zucgy17nv5bwfw71ouj9, passage 25, 60]` only (0 plain cites). UI renders chip + stray text `[1, passage 34]`. Chip still opens source. Cause: prompts/chat/system.jinja passages shown as `(passage {order})` (format_passages) -> model copies label into citation. Full-content mode never does this.
@@ -143,3 +146,120 @@ B17 | F2 (retrieval latency under embed load) | sev:low | open
   got: idle p50 1.2 s; loaded p50 6.2 s, max 6.7 s (timings vector ~2900 ms + rerank ~3250 ms: query embed and rerank each wait one slice, sequential). Chat TTFT under embedding ~8 s. Still < full-content prefill, answers fine.
   fix hint: rerank call reuse the same high-priority slot right after vector (one wait), or embed_server lets high-prio rerank preempt between micro-batches; or skip rerank (vector) when lock wait > X.
   evidence: .agents/evidence/F2-rerank-under-embed-load.txt, .agents/evidence/F2-b17-load.txt; test e2e/test_f2_break.py::test_b17_retrieval_under_embed_load (xfail strict)
+
+B18 | F4 (citations verify) | sev:low | verified
+  verify (tester 2026-12-29): repro 477-line 20 KB answer -> 200 in 0.13 s, 50 quotes kept, /health max 0.04 s (.agents/evidence/f4/F4-brk-b18-event-loop.json). Harder: 8 parallel calls, each 50 x 360-ch quotes x 20 chunks -> all 200/50 quotes, 7-12 s each, /health max 0.68 s p50 0.25 s (.agents/evidence/f4/verify/B18-parallel.json, e2e/test_f4_break.py::test_b18_parallel_heavy_verify_responsive). Info: loop not frozen, but GIL makes /health p50 7x slower under that load.
+  cause: build_citations ran sync on event loop, chunk normalized per quote. Fix: asyncio.to_thread in api/routers/search.py + chat.py; MAX_QUOTES 50; normalize cached per chunk (open_notebook/utils/citations.py).
+  repro: POST /api/search/citations/verify {answer: 20 KB `<quotes>` block, 477 fabricated lines `[n] P1 "<30 random ch>"`, chunk_ids: 20 zucg chunks}. Meanwhile GET /health every 0.2 s.
+  expect: API stays responsive (/health < 1 s); verify CPU off the event loop.
+  got: 200 after 6.89 s (timings_ms verify 6819); /health max 6.76 s (p50 0.037) -> whole API (other users' chat streams, polls) frozen ~7 s per request; 2 parallel requests = ~14 s. Cause: api/routers/search.py verify_citations calls build_citations sync inside async def; same in api/routers/chat.py _attach_citations (`citations = build_citations(content, retrieval.chunks)` on loop; live chat turns 25-50 ms, ok, but a long looping answer scales the same way). normalize_with_map(content) recomputed per quote x per chunk.
+  fix hint: `await asyncio.to_thread(build_citations, ...)` in both places; cap quote lines (e.g. 50) before verify; normalize each chunk once per call (cache by chunk id).
+  evidence: .agents/evidence/f4/F4-brk-b18-event-loop.json; test e2e/test_f4_break.py::test_b18_verify_does_not_block_api (xfail strict)
+
+B19 | F4 (citations UI) | sev:low | verified
+  verify (tester 2026-12-29): live 2/2 runs quotes-only answer (body '') -> quotes list open, 5 items visible (F4-brk-quotes-only.json, e2e/test_f4_break_ui.py); crafted quotes-only answer -> list open, 2 items (e2e/test_f4_crafted_ui.py, .agents/evidence/f4/verify/crafted-ui.json).
+  cause: quotes list always closed by default. Fix: CitedAnswer opens QuotesList when body empty and turn done.
+  repro: notebook:xjbd3y66892e47ubv4yn, Search passages ON, fresh session, ask "Give me only the exact quotes about the scaling law, nothing else." (also "List three verbatim quotes from the paper about codebook collapse. No commentary.").
+  expect: the quotes the user asked for are visible as the answer.
+  got: model answers with `<quotes>` block only, empty body (2/2 prompts). Bubble shows only a collapsed "Quotes (5)" toggle, no text (visible_text 'Quotes (5)', list hidden). User sees an empty answer until clicking the toggle.
+  fix hint: CitedAnswer: when body is empty (after trim) and quotes exist, render QuotesList open by default (or render quotes as the body).
+  evidence: .agents/evidence/f4/F4-brk-quotes-only.png, .agents/evidence/f4/F4-brk-quotes-only.json, .agents/evidence/f4/F4-break-quotes-only.json; test e2e/test_f4_break_ui.py::test_b19_quotes_only_answer_visible (xfail strict)
+
+B20 | F4 (mixed search/full turns) | sev:low | verified
+  verify (tester 2026-12-29): live 2/2 runs: raw full-mode answer still holds `[1, 2]` `[3, 4]` (prompt warning does not stop the model) but UI body shows 0 bare markers, copy/note strip too (F4-brk-mixed-mode.json). Crafted legacy answer after quote turn `[1, 2]` gone, legacy source chip kept (crafted-ui.json). Fix = UI strip only.
+  cause: model copy [n] style from history. Fix: prompt warning when has_quote_history (graphs/chat.py, system.jinja) + UI stripBareMarkers on later legacy answers.
+  repro: fresh session, Search passages ON: "What are the conclusions of the experiment?", then "And what limitations do they mention?"; then switch OFF (full content) and ask "Summarize your previous answer in two sentences."
+  expect: full-content answer cites `[source:zucgy17nv5bwfw71ouj9]` (legacy chips) or no cites; no dangling markers.
+  got: 5/5 runs answer copies the quote-first style from history: "... codebook collapse [1, 2]. ... [3, 4]." 0 `[source:` cites; no `<quotes>` block, no citations -> legacy path renders bare "[1, 2]" "[3, 4]" text pointing nowhere. (1 search turn + other full-mode follow-ups cite fine, 3/3.) Pre-F4 search answers used [source:x], so history did not teach this.
+  fix hint: full-content prompt: repeat "cite as [source:id] only; [n] numbers from earlier answers are not valid here"; or keep markers resolvable by passing prior turn quotes; or legacy renderer strips bare `[n]` when message has no citations and session has quote-first history.
+  evidence: .agents/evidence/f4/F4-brk-mixed-mode.png, .agents/evidence/f4/F4-brk-mixed-mode.json, .agents/evidence/f4/F4-break-mixed-mode-summary.json, .agents/evidence/f4/F4-break-mixed-mode.json; test e2e/test_f4_break_ui.py::test_b20_full_mode_after_search_no_bare_markers (xfail strict)
+
+B21 | F4 (citations UI, plan check 9) | sev:low | verified
+  verify (tester 2026-12-29): live fidelity Q 2/2 runs model wrote `[n]` (no `[Pk]`), p_labels [] (F4-brk-plabels.json). Crafted body `[P2]. [P1, P2]. [P5]` + code `[0, 1]` -> chips `[1]` `[2][1]`, `[P5]` dropped, no P label text, code kept; chip click mark == verbatim of P2 quote (crafted-ui.json, crafted-answers.png).
+  cause: body [Pk] rendered as own chip with P label. Fix: passageQuoteMap -> chip of quote from Pk, else dropped (cited-answer.ts, CitedAnswer.tsx).
+  repro: fresh session, Search passages ON, ask "How do they measure physical fidelity?" (T=0, 3/3 runs today; also follow-up "What scaling behaviour do they find?" in same session).
+  expect: plan check 9: no `[P\d` text in rendered answers; chips numbered like the "Quotes (n)" list.
+  got: model cites passages in body as `[P2][P7]`, `[P3]`, `[P5]` (marker_map {}); UI renders chips labelled "[P2]" "[P7]" "[P3]" "[P5]" "[P6]" -> internal per-turn labels visible, no match to Quotes list [1]..[4]. Rendered text: "...jet-level observables [P2][P7]. ..." Copy/note strips them (ok). API test checks pass because Q1 uses [n].
+  fix hint: render `[Pk]` as chip of the first quote whose label is Pk (show its [n]), like the lenient rule; else neutral passage chip (e.g. source icon / "[src]") not the P label. Same in cited-answer.ts streaming path. Maybe prompt: "never write [P..] in the answer body".
+  evidence: .agents/evidence/f4/F4-brk-plabels.png, .agents/evidence/f4/F4-brk-plabels.json, .agents/evidence/f4/F4-brk-lenient-0.png; test e2e/test_f4_break_ui.py::test_b21_no_internal_p_labels_rendered (xfail strict)
+
+B22 | F17 (README fork block) | sev:low | verified
+  verify (tester 2026-12-29): README.md:71 "Install vLLM with ROCm support first; the bootstrap script only checks that it is there" = ops/bootstrap.sh:13; "fills most of a 64 GB GPU" = LLM_GPU_UTIL 0.92 (ops/env.sh:16). AGENTS_SETUP.md sec 3 still silent on vLLM, README covers it before linking.
+  cause: README had no prerequisite. Added vLLM ROCm + GPU size line before the code block.
+  repro: read README.md "Run it locally" as new reader on fresh box; run `bash ops/bootstrap.sh`.
+  expect: block says what box needs before bootstrap (ROCm + vLLM ROCm build already installed, e.g. vLLM ROCm container), since bootstrap does not install it.
+  got: README says `bash ops/bootstrap.sh  # first time: tools, dependencies, .env`; ops/bootstrap.sh:13 only `have vllm || echo "WARN: vllm not on PATH (LLM service will fail)"`. No prerequisite line in README (nor AGENTS_SETUP.md section 3). New reader gets llm service fail after "first time" setup.
+  fix hint: one line before the code block: "Needs a ROCm box with vLLM installed (e.g. the rocm/vllm image); bootstrap installs the rest."
+  evidence: .agents/evidence/f17/F17-readme-reader.txt
+
+B23 | F17 (README fork block) | sev:low | verified
+  verify (tester 2026-12-29): README.md:57 "Everything outside this section is the upstream project's README, including the links above." Clear. check_md_links exit 0.
+  cause: wording covered only text below the block. Now "Everything outside this section is upstream".
+  repro: read README.md top to "## This fork".
+  expect: reader can tell which parts are fork, which upstream.
+  got: fork block says "The rest of this README, from "A private, multi-model…" on, is the upstream project's." But header ABOVE the block (README.md:18-53: upstream logo, "Join our Discord server for help", website, "Follow @lfnovo on X", zdoc.app translation links of lfnovo/open-notebook) is upstream too and sends fork users to upstream support/translations. Wording implies only text below is upstream.
+  fix hint: say "Everything outside this section is the upstream project's (help and links there are for upstream Open Notebook)", or move fork block above the upstream header.
+  evidence: .agents/evidence/f17/F17-readme-reader.txt
+
+B24 | F17 (ops/check_repo.py) | sev:low | verified
+  verify (tester 2026-12-29): e2e/test_f17_repo_checks.py 15 passed (test_b24_backlog_status_strict no xfail, both repros exit 1); regex probes: `| done wip`, `| done (x) wip`, `| done ` (trailing space), `|done`, `F5|x|todo` -> bad; `dropped (spike: a, b)` ok; main tree check_repo 8 ok.
+  cause: status regex allowed trailing text, item filter needed space before pipe. Both strict now; test in e2e/test_f17_repo_checks.py, xfail removed.
+  repro: throwaway copy; BACKLOG F5 line end `| done wip not really` -> check_repo exit 0. Second copy: `F5| concept ... | wip` (no space before pipe) -> exit 0.
+  expect: both FAIL "BACKLOG format" (status must be exactly one of todo|doing|done|blocked|dropped, item line with id must be checked).
+  got: exit=0 both. check_items regex `\| ({status})\b[^|]*$` lets any text after the status word; item filter `{letter}\d\w* \|` skips `F5|` lines silently (same for bugs.md `B<n>|`).
+  fix hint: status `\| ({status})( \(.*\))?$` (keep `dropped (reason)`); item filter `^{letter}\d\w*\s*\|` and FAIL on ids not matching strict form.
+  evidence: .agents/evidence/f17/F17-check-repo-neg.txt; test (not in tree yet, see tester report) test_f17_repo_checks.py::test_b24_backlog_status_strict (xfail strict)
+
+B25 | F17 (README -> AGENTS_SETUP.md) | sev:low | verified
+  verify (tester 2026-12-29): AGENTS_SETUP.md scp / ssh / ssh-config all `<jump-user>@<jump-host>`, `<port>`, `<user>@<host>`; tracked tree scan for the 5 old values (read from git history at test time, never written) -> 0 hits (.agents/evidence/f17/B25-tracked-hits.json). Was 1 hit: tester's own e2e/test_f17_repo_checks.py regex held old host/user words (also in HEAD) -> tester replaced with e2e/private_tokens.py (values from history). Test e2e/test_b25_setup_private.py. Readability gaps -> B29. History (HEAD, origin) still holds old values (user call, as noted).
+  cause: owner's own setup note. User say fix: AGENTS_SETUP.md now <jump-user>@<jump-host>, <port>, <user>@<host>. Old commits still hold real values.
+  repro: README fork block points "Setup details, GPU selection and troubleshooting: AGENTS_SETUP.md"; open it.
+  expect: same rule as README (plan check 1): no private host or user name; generic `<user>@<host>` like README.
+  got: AGENTS_SETUP.md:17,67-68,77-80 hold real jump host + user, SSH port and internal host name (already in HEAD and origin/main, pre-F17). README hides them, linked doc shows them. Section 0 (scp zip to owner host) only fits the owner's box.
+  fix hint: user call (own repo). If public: placeholders `<jump>`, `<host>`, `<port>`; keep real values in untracked local note.
+  evidence: .agents/evidence/f17/F17-readme-reader.txt
+
+B26 | F4 (source dialog highlight) | sev:low | verified
+  verify r3 (tester 2026-12-29): late source load (GET delayed 3 s) -> Content, highlight alive + in view; 7 re-open combos (same/other chip, left on Content/Insights/Details) 7/7 alive, text == verbatim; open dialog re-renders: resize, ... menu open/close, focus/visibility events, embed job + source refetch -> highlight alive; full_text change in open dialog: new header shows, highlight follows quote; quote removed -> doc updated, "could not be located" note, callout kept, no stale highlight. Earlier tab-switch checks still pass. e2e/test_f4_fixes_ui.py (4 pass, no xfail). evidence: .agents/evidence/f4/verify/B26-r3.json, B26-reclick.json, B26-r3-quote-gone.png
+  cause 2: MarkdownRenderer makes new component types per render, so any dialog re-render replaced all text nodes and emptied the range (cached source = highlight set before other fetches end). Fix: document element memoized on its text (useMemo in SourceDetailContent.tsx).
+  reopen (tester 2026-12-29): tab switch fixed: Insights<->Content 4x + Details->Content, highlight alive, in view, text == verbatim each time (e2e/test_f4_fixes_ui.py::test_f4_fixes_b26_b27_codepoints, crafted test_b26 pass). BUT every chip click after the first in a page load (same chip or other, left on Insights, Content or Details, all 7 combos): Content tab active, callout mark right, document highlight set then its range dies < 250 ms (CSS highlight text '', not in view), document at top, no "could not be located" note. Polled 12x250 ms: [ok, dead, dead, ...]. Looks like the Content document re-renders after the effect (cached source refetch?) while documentRoot/fullText stay same -> effect not re-run.
+  evidence: .agents/evidence/f4/verify/B26-reclick.json, .agents/evidence/f4/verify/B26-reclick-second-open.png; test e2e/test_f4_fixes_ui.py::test_b26_reclick_highlight (xfail strict)
+  cause: effect ran before tab content remounted, ref null. Fix: document root held in state, effect re-runs on mount (SourceDetailContent.tsx). Same file: callout offsets count code points (math italic chars moved the mark), vitest added.
+  repro: notebook chat answer with a verified quote chip -> click chip -> source dialog Content tab: callout + document highlight in view (ok) -> click Insights tab -> click Content tab.
+  expect: document highlight back + scrolled to it (or "could not be located" note).
+  got: CSS.highlights.has('citation') false, document at top, no note; callout still shown ({"before": true, "after": false, "note": 0}). Highlight effect deps change but range never re-applied after TabsContent remount.
+  evidence: .agents/evidence/f4/verify/B26-tab-switch.json, .agents/evidence/f4/verify/B26-after-tab.png, .agents/evidence/f4/verify/crafted-after-tab.png; test e2e/test_f4_crafted_ui.py::test_b26_highlight_survives_tab_switch (xfail strict)
+
+B27 | F4 (citation tooltip text) | sev:low | verified
+  verify (tester 2026-12-29): glued source sentence quoted with spaces -> tooltip, Quotes list, copy and saved note show model quote, glued slice absent; callout mark + document highlight = exact glued source (by design). Fuzzy quote (word changed) -> tooltip/list/copy show source slice + "Close match in the source". Exact quote unchanged. Live Q1 tooltip now "We apply discrete ..." (F4-ui-log.txt), callout exact. e2e/test_f4_fixes_ui.py, e2e/test_f4_crafted_ui.py::test_b27 (no xfail) pass. Info: readableQuote compares whitespace only, so tooltip can show model spacing not in source ("the rapist" vs "therapist" class); acceptable, same letters.
+  cause: tooltip/list showed verbatim slice, PDF text has no spaces. Fix: readableQuote (cited-answer.ts) shows model quote when only whitespace differs, also copy/note. Callout + highlight keep exact source text.
+  repro: Search passages ON, ask "What are the conclusions of the experiment?" -> hover chip [1] (live, every run at T=0); or crafted quote "We apply discrete autoregressive modeling ..." on zucg chunk.
+  expect: readable quote in tooltip / callout.
+  got: tooltip = "Weapplydiscreteautoregressivemodelingtoconditionalfull-eventsimulation,demonstratinghowresidual-quantized..." (source PDF text has no spaces there; space-insensitive match -> verified, verbatim slice shown). Model quote had spaces. Same glued text in callout `<mark>`. Exact by design, but first chip of the main demo answer is unreadable.
+  fix hint: when verbatim differs from model quote only by whitespace, show model quote in tooltip (keep verbatim for offsets/highlight); or user call.
+  evidence: .agents/evidence/F4-ui-tooltip.png, .agents/evidence/f4/verify/B27-glued-tooltip.json, .agents/evidence/f4/verify/B27-glued-tooltip.png; test e2e/test_f4_crafted_ui.py::test_b27_tooltip_readable_for_glued_source_text (xfail strict)
+
+B28 | F4 (plan check 8 latency) | sev:low | open
+  repro: uv run --with pytest-playwright --with httpx pytest e2e/test_f4_citations.py -k 6_7_8_11 (4 English Q, fresh sessions), 3 runs.
+  expect: visible TTFT p50 <= retrieval p50 + 3 s.
+  got: run1 4.71 > 4.50 FAIL; run2 4.15 <= 4.28; run3 4.18 <= 4.36. Flaky, margin 0.1-0.2 s. Q1 alone 6.75 s visible (5 quotes before body). citations lag p95 0.05 s ok.
+  fix hint: info for main session: gate too tight for 4-5 quote blocks, or shorter quotes in prompt; user call.
+  evidence: .agents/evidence/f4/verify/checks-6-7-8-11-run1.json, -run2.json, -run3.json
+
+B29 | F17 (AGENTS_SETUP.md placeholders) | sev:low | verified
+  verify (tester 2026-12-29): sec 0 points to sec 4 legend; sec 4 explains <user>/<host>/<port> (container SSH) and <jump-user>/<jump-host>, "No jump host: drop -J ... (and ProxyJump)"; browser side now `localhost:5055`, `<host>` one meaning. Commands unchanged, still placeholders; B25 scan 0 hits. e2e/test_b25_setup_private.py 4 pass (B29 no xfail).
+  cause: placeholders without legend. Fix: AGENTS_SETUP.md sec 4 explains each, -J optional, browser side = localhost:5055.
+  repro: read AGENTS_SETUP.md sec 0 + 4 as new reader.
+  expect: placeholders explained once (what is <jump-host>, <host>, <port>; -J only if a jump host is needed), one meaning per placeholder.
+  got: no legend for `<jump-user>@<jump-host>`, `<port>`, `<user>@<host>`; nothing says -J is optional (README uses no -J); sec 4 line 71 uses `<host>:5055` for the browser side while `<host>` = SSH target in the commands above.
+  fix hint: 1 line under each block: "`<host>`/`<port>`: the machine running the container and its SSH port; `<jump-user>@<jump-host>`: your bastion, drop `-J ...` if none". Line 71 -> `localhost:5055`.
+  evidence: AGENTS_SETUP.md:17,67-68,71,77-80; test e2e/test_b25_setup_private.py::test_b29_placeholders_explained (xfail strict)
+
+B30 | F4 (fuzzy quote slice) | sev:low | verified
+  verify (tester 2026-12-29): repro now "The reactor was commissioned in the town of Velmora in 2019 by engineer Ada Quint." (whole words + "."). verbatim == content[start:end] in all cases (4 crafted, 8 live turns 27 quotes 0 bad). Glued PDF text: growth capped, no run-over: zucg glued chunk fuzzy quotes grew +2/+10 and +16/+10 chars into glued neighbours ("Weapply...full-eventsimulation", "demonstratinghow...ofparticle"), i.e. up to 20 unquoted chars per side get highlighted there; cut >20 into a glued run -> no snap (direct _snap_to_words probe). Info for user, not a blocker. e2e/test_f4_fixes_ui.py::test_b30_fuzzy_slice_word_boundaries, ::test_b30_snap_bounded_on_glued_text pass.
+  cause: rapidfuzz alignment window = quote length, cuts words. Fix: _snap_to_words in citations.py (max 20 chars, + end mark).
+  repro: text source "... The reactor was commissioned in the town of Velmora in 2019 by engineer Ada Quint." -> POST /api/search/citations/verify quote `[3] P1 "The reactor was opened in the town of Velmora in 2019 by the engineer Ada Quint."`.
+  expect: fuzzy verbatim = whole source words ("The reactor was commissioned ... Ada Quint.").
+  got: status fuzzy, verbatim "e reactor was commissioned in the town of Velmora in 2019 by engineer Ada Quint" (starts mid-word, drops "Th" and "."). Shown in tooltip, Quotes list, copy/note ("Close match") and callout mark. Real source text, looks broken.
+  fix hint: snap fuzzy [start,end] out to word boundaries (and trailing punctuation) before slicing.
+  evidence: .agents/evidence/f4/verify/fixes-b26-b27-cp.json; test e2e/test_f4_fixes_ui.py::test_b30_fuzzy_slice_word_boundaries (xfail strict)

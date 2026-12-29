@@ -166,6 +166,8 @@ Used by notebook chat's **Search passages** mode and `POST /api/search/chunks`. 
 | `OPEN_NOTEBOOK_RERANKER_API_KEY` | `local` | API | API key sent to the reranker. Any non-empty value works for a local server |
 | `OPEN_NOTEBOOK_RETRIEVAL_TOP_K` | `8` | API | Passages added to the chat prompt per question |
 | `OPEN_NOTEBOOK_RETRIEVAL_CANDIDATES` | `20` | API | Candidates (vector + keyword, fused) passed to the reranker |
+| `OPEN_NOTEBOOK_CHAT_SEARCH_TEMPERATURE` | `0.0` | API | Model temperature for chat turns answered from searched passages (keeps quotes exact). Empty = the provider's default |
+| `OPEN_NOTEBOOK_CITATION_FUZZY_MIN` | `85` | API | Minimum match score (0-100) for a quote that isn't found exactly in its passage to count as a close match; below it the quote is marked "not found" |
 
 ---
 

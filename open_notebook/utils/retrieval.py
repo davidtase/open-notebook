@@ -171,6 +171,13 @@ async def _load_chunks(ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
     return {str(r["id"]): r for r in rows or []}
 
 
+async def load_chunks(ids: Sequence[str]) -> List[RetrievedChunk]:
+    """Chunks (``source_embedding`` rows) by id, in the given order; missing
+    ids are skipped. ``score`` is 0."""
+    ranked = [(i, 0.0) for i in dict.fromkeys(ids)]
+    return await _materialize(ranked, {})
+
+
 _reranker_cache: Dict[Tuple[str, str, str, str], Any] = {}
 
 
@@ -358,23 +365,38 @@ async def retrieve_chunks(
     return RetrievalResult(chunks, timings, mode_used)
 
 
-def format_passages(chunks: Sequence[RetrievedChunk]) -> str:
-    """Render passages for the chat prompt, grouped by source.
+def label_passages(
+    chunks: Sequence[RetrievedChunk],
+) -> List[Tuple[str, RetrievedChunk]]:
+    """Give the turn's passages short labels ``P1..Pn`` in prompt order.
 
     Sources appear in the rank order of their best chunk; inside a source,
-    passages follow document order.
+    passages follow document order. ``format_passages`` and
+    ``build_citations`` both use this, so labels map to the same chunks.
     """
     groups: Dict[str, List[RetrievedChunk]] = {}
-    titles: Dict[str, Optional[str]] = {}
     for c in chunks:
         groups.setdefault(c.source_id, []).append(c)
-        titles.setdefault(c.source_id, c.source_title)
-    parts: List[str] = []
-    for source_id, items in groups.items():
-        title = titles.get(source_id) or "Untitled source"
-        parts.append(f"## [{source_id}] {title}")
+    out: List[Tuple[str, RetrievedChunk]] = []
+    for items in groups.values():
         for c in sorted(items, key=lambda x: (x.order is None, x.order or 0)):
-            label = f"passage {c.order}" if c.order is not None else "passage"
-            parts.append(f"({label}) {c.content.strip()}")
-        parts.append("")
+            out.append((f"P{len(out) + 1}", c))
+    return out
+
+
+def format_passages(chunks: Sequence[RetrievedChunk]) -> str:
+    """Render passages for the chat prompt, grouped by source, labelled ``[Pn]``.
+
+    Chunk ids and orders are kept out of the prompt: the model copied them
+    into citations (B14, ADR-015).
+    """
+    parts: List[str] = []
+    cur: Optional[str] = None
+    for label, c in label_passages(chunks):
+        if c.source_id != cur:
+            if cur is not None:
+                parts.append("")
+            parts.append(f"## {c.source_title or 'Untitled source'} [{c.source_id}]")
+            cur = c.source_id
+        parts.append(f"[{label}]\n{c.content.strip()}")
     return "\n\n".join(parts).strip()

@@ -1,0 +1,994 @@
+diff --git a/open_notebook/utils/citations.py b/open_notebook/utils/citations.py
+new file mode 100644
+index 0000000..1efdaba
+--- /dev/null
++++ b/open_notebook/utils/citations.py
+@@ -0,0 +1,671 @@
++"""Span citations for chat answers built on retrieved passages (F4, ADR-015).
++
++The model answers quote-first::
++
++    <quotes>
++    [1] source:abc#33 "exact words copied from that passage"
++    </quotes>
++    Answer sentence using it [1].
++
++``build_citations`` parses that block, maps each passage id to its chunk,
++verifies the quote against the chunk text (exact after normalization, else
++fuzzy with ``rapidfuzz``) and keeps ``verbatim`` = the exact slice of the
++chunk, then checks each answer sentence against the cited chunks with an
++optional CPU NLI model (``OPEN_NOTEBOOK_NLI_URL``, the embed server's
++``POST /v1/nli``). Nothing here raises for bad model output: no block means
++no quotes, NLI off or failing means sentences stay ``unchecked``.
++
++Offsets: quote ``start``/``end`` index the chunk ``content``; sentence
++``start``/``end`` index the answer *body* = the text after ``</quotes>``
++(untrimmed), or the whole answer when there is no block.
++"""
++
++from __future__ import annotations
++
++import os
++import re
++import time
++import unicodedata
++from dataclasses import dataclass
++from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
++
++import httpx
++from loguru import logger
++from pydantic import BaseModel, Field
++
++from open_notebook.database.repository import ensure_record_id, repo_query
++
++QuoteStatus = Literal["verified", "fuzzy", "not_found", "unknown_passage"]
++SentenceStatus = Literal["supported", "unsupported", "contradicted", "unchecked"]
++
++MAX_SENTENCES = 12
++MAX_NLI_PAIRS = 48
++MAX_PREMISES = 3
++UNCITED_PREMISES = 4
++
++
++class CitationQuote(BaseModel):
++    n: int
++    ref: str = Field(..., description="Passage id as cited, e.g. source:x#33")
++    source_id: str
++    chunk_id: Optional[str] = None
++    order: Optional[int] = None
++    quote: str = Field(..., description="Quote as written by the model")
++    verbatim: Optional[str] = Field(
++        None, description="Exact matching slice of the chunk content"
++    )
++    start: Optional[int] = None
++    end: Optional[int] = None
++    score: float = 0.0
++    status: QuoteStatus = "not_found"
++    remapped: bool = False
++
++
++class CitationSentence(BaseModel):
++    start: int
++    end: int
++    cites: List[int] = Field(default_factory=list)
++    status: SentenceStatus = "unchecked"
++    reason: Optional[Literal["not_entailed", "uncited", "contradicted"]] = None
++    entail: Optional[float] = None
++
++
++class CitationPassage(BaseModel):
++    source_id: str
++    source_title: Optional[str] = None
++    order: Optional[int] = None
++    content: str
++
++
++class MessageCitations(BaseModel):
++    version: int = 1
++    quotes: List[CitationQuote] = Field(default_factory=list)
++    sentences: List[CitationSentence] = Field(default_factory=list)
++    passages: Dict[str, CitationPassage] = Field(default_factory=dict)
++    nli_model: Optional[str] = None
++    timings_ms: Dict[str, float] = Field(default_factory=dict)
++
++
++@dataclass
++class Passage:
++    """A chunk the answer may cite (this turn's retrieval or an earlier one)."""
++
++    id: str
++    source_id: str
++    source_title: Optional[str]
++    order: Optional[int]
++    content: str
++
++
++# --- env ---------------------------------------------------------------------
++
++
++def _env_float(name: str, default: float) -> float:
++    try:
++        return float(os.environ.get(name, "") or default)
++    except ValueError:
++        return default
++
++
++def fuzzy_min() -> float:
++    return _env_float("OPEN_NOTEBOOK_CITATION_FUZZY_MIN", 90.0)
++
++
++def entail_min() -> float:
++    return _env_float("OPEN_NOTEBOOK_NLI_ENTAIL_MIN", 0.5)
++
++
++def contra_min() -> float:
++    return _env_float("OPEN_NOTEBOOK_NLI_CONTRA_MIN", 0.5)
++
++
++def nli_url() -> str:
++    return os.environ.get("OPEN_NOTEBOOK_NLI_URL", "").strip()
++
++
++# --- parsing -------------------------------------------------------------------
++
++_BLOCK_OPEN = re.compile(r"<quotes>", re.I)
++_BLOCK_CLOSE = re.compile(r"</quotes>", re.I)
++# The model sometimes drops the "source:" prefix (F4 spike) -> optional.
++QUOTE_LINE = re.compile(
++    r"^\s*\[(\d+)\]\s*((?:source:)?[A-Za-z0-9_]+#\d+|source:[A-Za-z0-9_]+)"
++    r"\s*[:\-–]?\s*[\"“](.+?)[\"”]\s*$"
++)
++_MARKER = re.compile(r"\[(\d+)\]")
++
++
++def normalize_ref(ref: str) -> Tuple[str, Optional[int]]:
++    """``source:x#33`` / ``x#33`` -> (``source:x``, 33)."""
++    ref = ref.strip()
++    if not ref.startswith("source:"):
++        ref = f"source:{ref}"
++    if "#" in ref:
++        sid, _, order = ref.partition("#")
++        return sid, int(order)
++    return ref, None
++
++
++def split_answer(text: str) -> Tuple[List[Tuple[int, str, str]], str, int]:
++    """Split an answer into (quotes [(n, ref, quote)], body, body_offset).
++
++    ``body`` is ``text[body_offset:]``. Without a ``<quotes>`` block the whole
++    text is the body. An unclosed block (cut-off answer) keeps the quote lines
++    right after ``<quotes>`` and treats the rest as body.
++    """
++    text = text.replace("\r\n", "\n")
++    m_open = _BLOCK_OPEN.search(text)
++    if not m_open:
++        return [], text, 0
++    m_close = _BLOCK_CLOSE.search(text, m_open.end())
++    quotes: List[Tuple[int, str, str]] = []
++    if m_close:
++        for line in text[m_open.end() : m_close.start()].splitlines():
++            qm = QUOTE_LINE.match(line)
++            if qm:
++                quotes.append((int(qm.group(1)), qm.group(2), qm.group(3).strip()))
++        offset = m_close.end()
++        return quotes, text[offset:], offset
++    pos = m_open.end()
++    for line in text[pos:].splitlines(keepends=True):
++        qm = QUOTE_LINE.match(line.rstrip("\n"))
++        if qm:
++            quotes.append((int(qm.group(1)), qm.group(2), qm.group(3).strip()))
++        elif line.strip():
++            break
++        pos += len(line)
++    return quotes, text[pos:], pos
++
++
++# --- normalization + verification -------------------------------------------
++
++_CHAR_MAP = {
++    "“": '"',
++    "”": '"',
++    "„": '"',
++    "«": '"',
++    "»": '"',
++    "‘": "'",
++    "’": "'",
++    "‚": "'",
++    "–": "-",
++    "—": "-",
++    "‐": "-",
++    "‑": "-",
++    "−": "-",
++}
++
++
++def normalize_with_map(s: str) -> Tuple[str, List[int]]:
++    """Normalize for quote matching; ``idx_map[i]`` is the index in ``s`` of
++    normalized char ``i``.
++
++    NFKC (ligatures), curly quotes/dashes -> ASCII, soft hyphens dropped,
++    line-break hyphenation (``-`` + newline) joined, whitespace collapsed,
++    lowercase.
++    """
++    out: List[str] = []
++    idx: List[int] = []
++    i, n = 0, len(s)
++    while i < n:
++        ch = s[i]
++        if ch == "­":
++            i += 1
++            continue
++        if ch in "-‐" and i + 1 < n:
++            j = i + 1
++            while j < n and s[j] in " \t":
++                j += 1
++            if j < n and s[j] == "\n":
++                j += 1
++                while j < n and s[j].isspace():
++                    j += 1
++                i = j
++                continue
++        if ch.isspace():
++            if out and out[-1] != " ":
++                out.append(" ")
++                idx.append(i)
++            i += 1
++            continue
++        for c in unicodedata.normalize("NFKC", ch):
++            c = _CHAR_MAP.get(c, c)
++            for low in c.lower():
++                if low.isspace():
++                    if out and out[-1] != " ":
++                        out.append(" ")
++                        idx.append(i)
++                    continue
++                out.append(low)
++                idx.append(i)
++        i += 1
++    while out and out[-1] == " ":
++        out.pop()
++        idx.pop()
++    return "".join(out), idx
++
++
++def _quote_core(quote: str) -> str:
++    """Longest part of a quote shortened with an ellipsis, quotes stripped."""
++    q = quote.strip().strip('"“”').strip()
++    parts = [p.strip() for p in re.split(r"\.\.\.|…", q) if p.strip()]
++    return max(parts, key=len) if parts else q
++
++
++@dataclass
++class QuoteMatch:
++    status: QuoteStatus
++    score: float
++    start: Optional[int] = None
++    end: Optional[int] = None
++    verbatim: Optional[str] = None
++
++
++def verify_quote(quote: str, content: str, min_score: float) -> QuoteMatch:
++    """Find ``quote`` in ``content``: exact normalized substring ->
++    ``verified``; else best fuzzy alignment >= ``min_score`` -> ``fuzzy``.
++    ``verbatim`` is always ``content[start:end]``."""
++    from rapidfuzz import fuzz
++
++    nq, _ = normalize_with_map(_quote_core(quote))
++    nc, cmap = normalize_with_map(content)
++    if not nq or not nc:
++        return QuoteMatch("not_found", 0.0)
++    pos = nc.find(nq)
++    if pos >= 0:
++        status: QuoteStatus = "verified"
++        score = 100.0
++        a, b = pos, pos + len(nq)
++    else:
++        if len(nq) > len(nc):
++            return QuoteMatch("not_found", 0.0)
++        al = fuzz.partial_ratio_alignment(nq, nc)
++        if al is None or al.score < min_score:
++            return QuoteMatch("not_found", round(al.score if al else 0.0, 1))
++        status, score = "fuzzy", float(al.score)
++        a, b = al.dest_start, al.dest_end
++    if b <= a:
++        return QuoteMatch("not_found", 0.0)
++    start, end = cmap[a], cmap[b - 1] + 1
++    verbatim = content[start:end]
++    # trim whitespace the alignment may include at the edges
++    lead = len(verbatim) - len(verbatim.lstrip())
++    trail = len(verbatim) - len(verbatim.rstrip())
++    start, end = start + lead, end - trail
++    return QuoteMatch(status, round(score, 1), start, end, content[start:end])
++
++
++# --- passages ------------------------------------------------------------------
++
++
++def _passage_key(source_id: str, order: Optional[int]) -> Tuple[str, Optional[int]]:
++    return (str(source_id), order)
++
++
++async def _load_passages(
++    keys: Sequence[Tuple[str, int]], scope: Sequence[str]
++) -> Dict[Tuple[str, Optional[int]], Passage]:
++    """Chunks cited from an earlier turn, looked up by (source, order); only
++    sources in ``scope`` are read."""
++    allowed = {str(s) for s in scope}
++    out: Dict[Tuple[str, Optional[int]], Passage] = {}
++    for sid, order in keys:
++        if sid not in allowed:
++            continue
++        rows = await repo_query(
++            "SELECT id, source, order, content, source.title AS source_title "
++            "FROM source_embedding WHERE source = $s AND order = $o LIMIT 1",
++            {"s": ensure_record_id(sid), "o": order},
++        )
++        if rows:
++            r = rows[0]
++            out[_passage_key(sid, order)] = Passage(
++                id=str(r["id"]),
++                source_id=str(r.get("source")),
++                source_title=r.get("source_title"),
++                order=r.get("order"),
++                content=r.get("content") or "",
++            )
++    return out
++
++
++async def resolve_quotes(
++    parsed: Sequence[Tuple[int, str, str]],
++    chunks: Sequence[Any],
++    scope: Sequence[str],
++    min_score: float,
++) -> Tuple[List[CitationQuote], Dict[str, Passage]]:
++    """Map parsed quote lines to chunks and verify them.
++
++    A ref found in this turn's ``chunks`` uses that chunk; otherwise the chunk
++    is loaded from the DB when its source is in ``scope`` (a quote copied from
++    an earlier turn's passages); else ``unknown_passage``. A quote not found
++    in its chunk is searched in the other known chunks (``remapped``).
++    Returns (quotes, passages by chunk id for the cited chunks).
++    """
++    known: Dict[Tuple[str, Optional[int]], Passage] = {}
++    for c in chunks:
++        p = Passage(
++            id=str(c.id),
++            source_id=str(c.source_id),
++            source_title=getattr(c, "source_title", None),
++            order=c.order,
++            content=c.content or "",
++        )
++        known.setdefault(_passage_key(p.source_id, p.order), p)
++    missing = []
++    for _, ref, _ in parsed:
++        sid, order = normalize_ref(ref)
++        if order is not None and _passage_key(sid, order) not in known:
++            missing.append((sid, order))
++    if missing:
++        try:
++            known.update(await _load_passages(list(dict.fromkeys(missing)), scope))
++        except Exception as e:
++            logger.warning(f"Citation passage lookup failed: {e!r}")
++
++    pool = list(known.values())
++    quotes: List[CitationQuote] = []
++    cited: Dict[str, Passage] = {}
++    seen_n: set[int] = set()
++    for n, ref, text in parsed:
++        if n in seen_n:
++            continue
++        seen_n.add(n)
++        sid, order = normalize_ref(ref)
++        q = CitationQuote(
++            n=n, ref=f"{sid}#{order}" if order is not None else sid,
++            source_id=sid, order=order, quote=text,
++        )
++        own = known.get(_passage_key(sid, order)) if order is not None else None
++        if own is None and order is None:
++            # bare source id: any known chunk of that source may hold it
++            candidates = [p for p in pool if p.source_id == sid]
++        else:
++            candidates = [own] if own else []
++        best: Optional[Tuple[QuoteMatch, Passage]] = None
++        for p in candidates:
++            m = verify_quote(text, p.content, min_score)
++            if m.status != "not_found" and (best is None or m.score > best[0].score):
++                best = (m, p)
++        if best is None:
++            for p in pool:
++                if p in candidates:
++                    continue
++                m = verify_quote(text, p.content, min_score)
++                if m.status != "not_found" and (best is None or m.score > best[0].score):
++                    best = (m, p)
++            if best is not None:
++                q.remapped = True
++        if best is not None:
++            m, p = best
++            q.status, q.score = m.status, m.score
++            q.start, q.end, q.verbatim = m.start, m.end, m.verbatim
++            q.chunk_id, q.source_id, q.order = p.id, p.source_id, p.order
++            cited[p.id] = p
++        elif own is not None:
++            q.chunk_id = own.id
++            q.status = "not_found"
++            cited[own.id] = own
++        else:
++            q.status = "not_found" if candidates else "unknown_passage"
++        quotes.append(q)
++    return quotes, cited
++
++
++# --- sentences -----------------------------------------------------------------
++
++_ABBREV = {
++    "e.g", "i.e", "al", "fig", "figs", "eq", "eqs", "vs", "approx", "cf", "dr",
++    "etc", "ref", "refs", "sec", "no", "mr", "mrs", "ms", "prof", "st",
++}
++_END = re.compile(r"[.!?](?:\s*\[\d+\])*(?=\s|$)")
++_MD_PREFIX = re.compile(r"^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
++_CITE_TOKENS = re.compile(
++    r"\[(?:\d+|(?:source_insight|insight|note|source):[A-Za-z0-9_#]+)\]"
++)
++
++
++@dataclass
++class Sentence:
++    start: int
++    end: int
++    text: str
++    cites: List[int]
++    checkable: bool
++
++
++def _mask(body: str) -> Tuple[str, List[Tuple[int, int]]]:
++    """Replace fenced code and $$...$$ with spaces-free filler of the same
++    length; return (masked, block spans)."""
++    spans: List[Tuple[int, int]] = []
++    for pat in (r"```.*?(?:```|$)", r"\$\$.*?(?:\$\$|$)"):
++        for m in re.finditer(pat, body, re.S):
++            spans.append((m.start(), m.end()))
++    chars = list(body)
++    for a, b in spans:
++        for i in range(a, b):
++            if chars[i] != "\n":
++                chars[i] = "x"
++    return "".join(chars), spans
++
++
++def _hypothesis(text: str) -> str:
++    t = _CITE_TOKENS.sub("", text)
++    t = _MD_PREFIX.sub("", t)
++    t = t.replace("**", "").replace("__", "")
++    t = re.sub(r"(?<!\w)[*_`]+|[*_`]+(?!\w)", "", t)
++    t = re.sub(r"\s+", " ", t)
++    return re.sub(r"\s+([.,;:!?])", r"\1", t).strip()
++
++
++def split_sentences(body: str) -> List[Sentence]:
++    """Split an answer body into sentences with offsets in ``body``.
++
++    Lines split first, then on ``. ! ?`` (+ following ``[n]`` markers) before
++    whitespace, guarding common abbreviations and initials. A line starting
++    with ``[n]`` markers attaches them to the previous sentence.
++    """
++    masked, blocks = _mask(body)
++    raw: List[Tuple[int, int]] = []
++    pos = 0
++    for line in masked.split("\n"):
++        line_start = pos
++        pos += len(line) + 1
++        if not line.strip():
++            continue
++        seg_start = line_start
++        for m in _END.finditer(line):
++            cut = line_start + m.end()
++            dot = line_start + m.start()
++            word = re.search(r"([A-Za-z.]+)$", masked[seg_start:dot])
++            w = word.group(1).lower().rstrip(".") if word else ""
++            if masked[dot] == "." and (w in _ABBREV or (len(w) == 1 and w.isalpha())):
++                continue
++            raw.append((seg_start, cut))
++            seg_start = cut
++        if seg_start < line_start + len(line):
++            raw.append((seg_start, line_start + len(line)))
++
++    # trim and attach leading [n] groups to the previous sentence
++    spans: List[List[int]] = []
++    for a, b in raw:
++        while a < b and body[a].isspace():
++            a += 1
++        while b > a and body[b - 1].isspace():
++            b -= 1
++        if a >= b:
++            continue
++        lead = re.match(r"(?:\[\d+\]\s*)+", body[a:b])
++        if lead and spans:
++            lead_end = a + len(lead.group(0).rstrip())
++            spans[-1][1] = lead_end
++            a = a + len(lead.group(0))
++            if a >= b:
++                continue
++        spans.append([a, b])
++
++    out: List[Sentence] = []
++    for a, b in spans:
++        text = body[a:b]
++        cites = [int(x) for x in _MARKER.findall(text)]
++        in_block = any(a < bb and b > aa for aa, bb in blocks)
++        first_line = body[body.rfind("\n", 0, a) + 1 : a + 1].lstrip()
++        hyp = _hypothesis(text)
++        checkable = (
++            not in_block
++            and not first_line.startswith(("#", "|"))
++            and len(hyp.split()) >= 5
++            and not hyp.rstrip().endswith(("?", ":"))
++        )
++        out.append(Sentence(a, b, hyp, cites, checkable))
++    return out
++
++
++# --- NLI -------------------------------------------------------------------------
++
++
++async def nli_scores(
++    pairs: Sequence[Tuple[str, str]],
++) -> Optional[Tuple[List[Dict[str, float]], Optional[str]]]:
++    """POST pairs to ``OPEN_NOTEBOOK_NLI_URL``; returns ([{label: p}], model)
++    or None when unset or failing (logged, never raised)."""
++    url = nli_url()
++    if not url or not pairs:
++        return None
++    timeout = _env_float("OPEN_NOTEBOOK_NLI_TIMEOUT", 5.0)
++    body = {"pairs": [[p, h] for p, h in list(pairs)[:MAX_NLI_PAIRS]]}
++    try:
++        async with httpx.AsyncClient(timeout=timeout) as client:
++            resp = await client.post(url, json=body)
++            resp.raise_for_status()
++            data = resp.json()
++        labels = [str(x) for x in data["labels"]]
++        rows = [dict(zip(labels, map(float, s))) for s in data["scores"]]
++        if len(rows) != len(body["pairs"]):
++            raise ValueError("NLI response size mismatch")
++        return rows, data.get("model")
++    except Exception as e:
++        logger.warning(f"NLI check failed, sentences left unchecked: {e!r}")
++        return None
++
++
++# --- orchestration ----------------------------------------------------------------
++
++
++def _ms(t0: float) -> float:
++    return round((time.perf_counter() - t0) * 1000, 1)
++
++
++async def build_citations(
++    answer: str, chunks: Sequence[Any], scope: Sequence[str]
++) -> MessageCitations:
++    """Parse, verify and NLI-check one answer. ``chunks`` = this turn's
++    retrieved chunks (rank order), ``scope`` = source ids the answer may cite
++    from earlier turns."""
++    timings: Dict[str, float] = {}
++    t0 = time.perf_counter()
++    parsed, body, _ = split_answer(answer)
++    sentences = split_sentences(body)
++    timings["parse"] = _ms(t0)
++
++    t1 = time.perf_counter()
++    quotes, cited = await resolve_quotes(parsed, chunks, scope, fuzzy_min())
++    timings["verify"] = _ms(t1)
++
++    ok_chunks: Dict[int, Optional[str]] = {
++        q.n: q.chunk_id for q in quotes if q.status in ("verified", "fuzzy")
++    }
++    all_cited_ids = list(dict.fromkeys(c for c in ok_chunks.values() if c))
++    content_of: Dict[str, str] = {pid: p.content for pid, p in cited.items()}
++    turn_ids: List[str] = []
++    for c in chunks:
++        content_of.setdefault(str(c.id), c.content or "")
++        turn_ids.append(str(c.id))
++
++    # premises per checkable sentence (first MAX_SENTENCES)
++    plan: List[Tuple[int, List[str], bool]] = []  # (sentence idx, chunk ids, cited)
++    n_check = 0
++    for i, s in enumerate(sentences):
++        if not s.checkable or n_check >= MAX_SENTENCES:
++            continue
++        n_check += 1
++        own = [ok_chunks[n] for n in s.cites if ok_chunks.get(n)]
++        own_ids = list(dict.fromkeys(x for x in own if x))[:MAX_PREMISES]
++        if own_ids:
++            plan.append((i, own_ids, True))
++        else:
++            ids = all_cited_ids[:MAX_PREMISES]
++            for t in turn_ids:
++                if len(ids) >= UNCITED_PREMISES:
++                    break
++                if t not in ids:
++                    ids.append(t)
++            if ids:
++                plan.append((i, ids, bool(s.cites)))
++
++    pairs: List[Tuple[str, str]] = []
++    index: List[Tuple[int, int]] = []  # (plan idx, pair idx)
++    for pi, (si, ids, _) in enumerate(plan):
++        for cid in ids:
++            if len(pairs) >= MAX_NLI_PAIRS:
++                break
++            pairs.append((content_of[cid][:8000], sentences[si].text[:8000]))
++            index.append((pi, len(pairs) - 1))
++
++    t2 = time.perf_counter()
++    nli = await nli_scores(pairs) if pairs else None
++    timings["nli"] = _ms(t2)
++
++    out_sentences = [
++        CitationSentence(start=s.start, end=s.end, cites=s.cites) for s in sentences
++    ]
++    nli_model: Optional[str] = None
++    if nli is not None:
++        rows, nli_model = nli
++        te, tc = entail_min(), contra_min()
++        per_plan: Dict[int, List[Dict[str, float]]] = {}
++        for pi, k in index:
++            per_plan.setdefault(pi, []).append(rows[k])
++        for pi, (si, _, has_cites) in enumerate(plan):
++            got = per_plan.get(pi)
++            if not got:
++                continue
++            ent = max(r.get("entailment", 0.0) for r in got)
++            con = max(r.get("contradiction", 0.0) for r in got)
++            sent = out_sentences[si]
++            sent.entail = round(ent, 4)
++            if ent >= te:
++                sent.status = "supported"
++            elif con >= tc and con > ent:
++                sent.status, sent.reason = "contradicted", "contradicted"
++            else:
++                sent.status = "unsupported"
++                sent.reason = "not_entailed" if has_cites else "uncited"
++
++    passages = {
++        pid: CitationPassage(
++            source_id=p.source_id,
++            source_title=p.source_title,
++            order=p.order,
++            content=p.content,
++        )
++        for pid, p in cited.items()
++    }
++    timings["total"] = _ms(t0)
++    statuses: Dict[str, int] = {}
++    for q in quotes:
++        statuses[q.status] = statuses.get(q.status, 0) + 1
++    flagged = sum(s.status in ("unsupported", "contradicted") for s in out_sentences)
++    logger.info(
++        f"citations quotes={len(quotes)} {statuses} sentences={len(out_sentences)} "
++        f"flagged={flagged} nli={'on' if nli is not None else 'off'} "
++        f"timings_ms={timings}"
++    )
++    return MessageCitations(
++        quotes=quotes,
++        sentences=out_sentences,
++        passages=passages,
++        nli_model=nli_model,
++        timings_ms=timings,
++    )
+diff --git a/open_notebook/utils/retrieval.py b/open_notebook/utils/retrieval.py
+index caa33b1..98e32d3 100644
+--- a/open_notebook/utils/retrieval.py
++++ b/open_notebook/utils/retrieval.py
+@@ -358,11 +358,19 @@ async def retrieve_chunks(
+     return RetrievalResult(chunks, timings, mode_used)
+ 
+ 
++def passage_ref(chunk: RetrievedChunk) -> str:
++    """Citable passage id: ``source:x#order`` (``source:x`` without order)."""
++    if chunk.order is None:
++        return str(chunk.source_id)
++    return f"{chunk.source_id}#{chunk.order}"
++
++
+ def format_passages(chunks: Sequence[RetrievedChunk]) -> str:
+     """Render passages for the chat prompt, grouped by source.
+ 
+     Sources appear in the rank order of their best chunk; inside a source,
+-    passages follow document order.
++    passages follow document order. Each passage starts with its citable id
++    in brackets (``[source:x#33]``, F4); the content is not modified.
+     """
+     groups: Dict[str, List[RetrievedChunk]] = {}
+     titles: Dict[str, Optional[str]] = {}
+@@ -372,9 +380,8 @@ def format_passages(chunks: Sequence[RetrievedChunk]) -> str:
+     parts: List[str] = []
+     for source_id, items in groups.items():
+         title = titles.get(source_id) or "Untitled source"
+-        parts.append(f"## [{source_id}] {title}")
++        parts.append(f"## {title} [{source_id}]")
+         for c in sorted(items, key=lambda x: (x.order is None, x.order or 0)):
+-            label = f"passage {c.order}" if c.order is not None else "passage"
+-            parts.append(f"({label}) {c.content.strip()}")
++            parts.append(f"[{passage_ref(c)}]\n{c.content.strip()}")
+         parts.append("")
+     return "\n\n".join(parts).strip()
+diff --git a/ops/embed_server.py b/ops/embed_server.py
+index c7cb9f4..844160e 100644
+--- a/ops/embed_server.py
++++ b/ops/embed_server.py
+@@ -2,7 +2,9 @@
+ 
+ Run with the dedicated venv:  $OPS_HOME/venv-embed/bin/python ops/embed_server.py
+ Endpoints: GET /health, GET /v1/models, POST /v1/embeddings (float or base64),
+-POST /v1/rerank (Jina/Cohere shape; only when RERANK_MODEL is set).
++POST /v1/rerank (Jina/Cohere shape; only when RERANK_MODEL is set),
++POST /v1/nli (premise/hypothesis pairs -> entailment/neutral/contradiction probs;
++only when NLI_MODEL is set, used by chat citation checks).
+ """
+ 
+ import base64
+@@ -45,6 +47,13 @@ HIGH_BURST = max(1, int(os.environ.get("EMBED_HIGH_BURST", "3")))
+ RERANK_MODEL = os.environ.get("RERANK_MODEL", "").strip()
+ RERANK_MAX_LEN = int(os.environ.get("RERANK_MAX_LEN", "512"))
+ 
++# Optional CPU NLI cross-encoder (F4). Empty = off (/v1/nli -> 503).
++NLI_MODEL = os.environ.get("NLI_MODEL", "").strip()
++NLI_MAX_LEN = int(os.environ.get("NLI_MAX_LEN", "512"))
++NLI_MAX_PAIRS = 64
++NLI_MAX_CHARS = 8000
++NLI_MICRO_BATCH = 16
++
+ model = SentenceTransformer(MODEL, device="cpu")
+ model.max_seq_length = MAX_LEN
+ reranker = (
+@@ -54,6 +63,42 @@ reranker = (
+ )
+ 
+ 
++
++def _nli_label(raw: str) -> str:
++    low = raw.lower().replace("-", "_")
++    if low.startswith("not_entail") or low.startswith("non_entail"):
++        return "not_entailment"
++    if low.startswith("entail"):
++        return "entailment"
++    if low.startswith("contra"):
++        return "contradiction"
++    if low.startswith("neutral"):
++        return "neutral"
++    return low
++
++
++# fp32 explicitly: some NLI checkpoints ship fp16 configs, and fp16 on CPU is
++# ~10x slower (F4 spike).
++nli = (
++    CrossEncoder(
++        NLI_MODEL,
++        max_length=NLI_MAX_LEN,
++        device="cpu",
++        model_kwargs={"dtype": torch.float32},
++    )
++    if NLI_MODEL
++    else None
++)
++NLI_LABELS = (
++    [
++        _nli_label(nli.model.config.id2label[i])
++        for i in range(len(nli.model.config.id2label))
++    ]
++    if nli is not None
++    else []
++)
++
++
+ class PriorityLock:
+     """One encode at a time (concurrent encodes only fight over the same
+     cores). Waiting high-priority callers go first, but bounded: after
+@@ -143,6 +188,7 @@ def health() -> dict:
+         "priority_max_texts": PRIORITY_MAX_TEXTS,
+         "high_burst": HIGH_BURST,
+         "rerank_model": RERANK_MODEL,
++        "nli_model": NLI_MODEL,
+     }
+ 
+ 
+@@ -216,5 +262,40 @@ def rerank(req: RerankRequest) -> dict:
+     }
+ 
+ 
++class NliRequest(BaseModel):
++    pairs: list[list[str]]
++
++
++@app.post("/v1/nli")
++def nli_scores(req: NliRequest) -> dict:
++    """Softmax probabilities per [premise, hypothesis] pair; columns follow
++    ``labels``. Long premises are truncated (hypothesis kept)."""
++    if nli is None:
++        raise HTTPException(status_code=503, detail="no NLI model (NLI_MODEL unset)")
++    if not 1 <= len(req.pairs) <= NLI_MAX_PAIRS:
++        raise HTTPException(status_code=400, detail=f"need 1-{NLI_MAX_PAIRS} pairs")
++    for pair in req.pairs:
++        if len(pair) != 2 or not all(isinstance(x, str) and x.strip() for x in pair):
++            raise HTTPException(status_code=400, detail="each pair is [premise, hypothesis]")
++        if any(len(x) > NLI_MAX_CHARS for x in pair):
++            raise HTTPException(status_code=400, detail=f"text over {NLI_MAX_CHARS} chars")
++    tok = nli.tokenizer
++    scores: list[list[float]] = []
++    for i in range(0, len(req.pairs), NLI_MICRO_BATCH):
++        part = req.pairs[i : i + NLI_MICRO_BATCH]
++        enc = tok(
++            [p for p, _ in part],
++            [h for _, h in part],
++            truncation="only_first",
++            max_length=NLI_MAX_LEN,
++            padding=True,
++            return_tensors="pt",
++        )
++        with _lock.hold(high=True), torch.inference_mode():
++            logits = nli.model(**enc).logits
++        scores += torch.softmax(logits.float(), dim=-1).tolist()
++    return {"model": NLI_MODEL, "labels": NLI_LABELS, "scores": scores}
++
++
+ if __name__ == "__main__":
+     uvicorn.run(app, host="127.0.0.1", port=PORT)
+diff --git a/pyproject.toml b/pyproject.toml
+index 9e152b3..50f1dbd 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -46,6 +46,7 @@ dependencies = [
+     "numpy>=2.4.1",
+     "pycountry>=26.2.16",
+     "babel>=2.18.0",
++    "rapidfuzz>=3.14.6",
+ ]
+ 
+ [tool.setuptools]
+diff --git a/tests/test_retrieval.py b/tests/test_retrieval.py
+index 0863303..0f16e00 100644
+--- a/tests/test_retrieval.py
++++ b/tests/test_retrieval.py
+@@ -21,6 +21,7 @@ from open_notebook.utils.retrieval import (
+     RetrievalResult,
+     RetrievedChunk,
+     format_passages,
++    passage_ref,
+     query_terms,
+     retrieve_chunks,
+     rrf,
+@@ -100,9 +101,25 @@ def test_format_passages_groups_by_source_in_rank_order():
+         RetrievedChunk("e3", "source:b", "B", 2, "two", 0.7),
+     ]
+     text = format_passages(chunks)
+-    assert text.index("## [source:b] B") < text.index("## [source:a] A")
+-    assert text.index("(passage 2) two") < text.index("(passage 7) seven")
+-    assert "(passage 3) three" in text
++    assert text.index("## B [source:b]") < text.index("## A [source:a]")
++    assert text.index("[source:b#2]\ntwo") < text.index("[source:b#7]\nseven")
++    assert "[source:a#3]\nthree" in text
++    # F4 / B14: no "passage N" label the model could copy into citations
++    assert "passage" not in text
++
++
++def test_format_passages_keeps_content_verbatim_and_ref_without_order():
++    content = "  Line one.\n\n  Line  two with   spaces.  "
++    chunks = [
++        RetrievedChunk("e1", "source:a", None, None, content, 0.9),
++        RetrievedChunk("e2", "source:a", "A", 0, "zero", 0.8),
++    ]
++    text = format_passages(chunks)
++    assert content.strip() in text
++    assert "[source:a]\n" + content.strip() in text
++    assert "[source:a#0]\nzero" in text
++    assert passage_ref(chunks[1]) == "source:a#0"
++    assert passage_ref(chunks[0]) == "source:a"
+ 
+ 
+ @pytest.mark.asyncio
+@@ -361,7 +378,7 @@ def test_chat_stream_search_sources_retrieval_event_first(client):
+     args = retrieve.await_args
+     assert args is not None
+     assert args.args[1] == ["source:a"]
+-    assert "(passage 4) passage text" in seen[0]["retrieved"]
++    assert "[source:a#4]\npassage text" in seen[0]["retrieved"]
+     assert "search_sources" not in seen[0]["context"]
+ 
+ 
+diff --git a/uv.lock b/uv.lock
+index c276bc6..614b12a 100644
+--- a/uv.lock
++++ b/uv.lock
+@@ -1,5 +1,5 @@
+ version = 1
+-revision = 5
++revision = 3
+ requires-python = ">=3.11, <3.13"
+ resolution-markers = [
+     "python_full_version >= '3.12' and sys_platform == 'win32'",
+@@ -2050,6 +2050,7 @@ dependencies = [
+     { name = "pycountry" },
+     { name = "pydantic" },
+     { name = "python-dotenv" },
++    { name = "rapidfuzz" },
+     { name = "surreal-commands" },
+     { name = "surrealdb" },
+     { name = "tiktoken" },
+@@ -2097,6 +2098,7 @@ requires-dist = [
+     { name = "pycountry", specifier = ">=26.2.16" },
+     { name = "pydantic", specifier = ">=2.9.2" },
+     { name = "python-dotenv", specifier = ">=1.2.2" },
++    { name = "rapidfuzz", specifier = ">=3.14.6" },
+     { name = "surreal-commands", specifier = ">=1.3.1,<2" },
+     { name = "surrealdb", specifier = ">=1.0.4" },
+     { name = "tiktoken", specifier = ">=0.12.0" },
+@@ -2336,7 +2338,7 @@ name = "pexpect"
+ version = "4.9.0"
+ source = { registry = "https://pypi.org/simple" }
+ dependencies = [
+-    { name = "ptyprocess" },
++    { name = "ptyprocess", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
+ ]
+ sdist = { url = "https://files.pythonhosted.org/packages/42/92/cc564bf6381ff43ce1f4d06852fc19a2f11d180f23dc32d9588bee2f149d/pexpect-4.9.0.tar.gz", hash = "sha256:ee7d41123f3c9911050ea2c2dac107568dc43b2d3b0c7557a33212c398ead30f", size = 166450, upload-time = "2023-11-25T09:07:26.339Z" }
+ wheels = [
+@@ -2961,6 +2963,49 @@ wheels = [
+     { url = "https://files.pythonhosted.org/packages/01/1b/5dbe84eefc86f48473947e2f41711aded97eecef1231f4558f1f02713c12/pyzmq-27.1.0-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:c9f7f6e13dff2e44a6afeaf2cf54cee5929ad64afaf4d40b50f93c58fc687355", size = 544862, upload-time = "2025-09-08T23:09:56.509Z" },
+ ]
+ 
++[[package]]
++name = "rapidfuzz"
++version = "3.14.6"
++source = { registry = "https://pypi.org/simple" }
++sdist = { url = "https://files.pythonhosted.org/packages/18/97/226c43b7b5d957bc3840ed52ea99eed261f99834c4619be7a4742cbaeafa/rapidfuzz-3.14.6.tar.gz", hash = "sha256:e13a8160d017b499ec7a2fa9d0ce1ae2e7377080815785819f966fb235d4eb60", size = 57955060, upload-time = "2026-08-30T21:45:51.097Z" }
++wheels = [
++    { url = "https://files.pythonhosted.org/packages/4c/09/144d6fcd84fadb124d282f727d197a92dc48ae279e80d4b7d23795ba164d/rapidfuzz-3.14.6-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:1c0dd0d765184366b6e213a8af3b0b3bb39dad27943bbfb193515d4ff96ac82a", size = 1975267, upload-time = "2026-08-30T21:41:54.195Z" },
++    { url = "https://files.pythonhosted.org/packages/b9/8f/17985248f0f651a518b543f802fa706b7810cbe96a434a5a9dc24f99b7d2/rapidfuzz-3.14.6-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:0c61cade182f130c9903231946bd1074539121721693a918e7b70382ae802bd8", size = 1246874, upload-time = "2026-08-30T21:41:57.063Z" },
++    { url = "https://files.pythonhosted.org/packages/de/8f/9cf3b552bb84911add3c86e014e8704d20ea4e274295686106dc010356ae/rapidfuzz-3.14.6-cp311-cp311-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:3781cf14f9fc933d7198c2b25a8bbbd1a62b752746d5cd26de14957edc0e802f", size = 1394531, upload-time = "2026-08-30T21:41:58.745Z" },
++    { url = "https://files.pythonhosted.org/packages/e3/7f/c4824d855cb1f89f8db0802b7ae22705187be55e0ab2f9873b574a0a6713/rapidfuzz-3.14.6-cp311-cp311-manylinux_2_26_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:71a5bbfd00da1963f27dd1432068929694cf0e00007ae2b9c1ad2a187ec29a16", size = 1702106, upload-time = "2026-08-30T21:42:00.398Z" },
++    { url = "https://files.pythonhosted.org/packages/9f/ff/556d3aefbd1f115fcda6bdf3ea578405fcaa44c233b525fda583943f3692/rapidfuzz-3.14.6-cp311-cp311-manylinux_2_26_s390x.manylinux_2_28_s390x.whl", hash = "sha256:eabaf06ca4896c59cfd9162480f0d37a15a2304ce2efe83ae2bbcfa1cf13534e", size = 2735203, upload-time = "2026-08-30T21:42:02.115Z" },
++    { url = "https://files.pythonhosted.org/packages/11/ae/a781ec62825990319483c82ef962b509e9ce22a67a9f97d63d70b2b175b9/rapidfuzz-3.14.6-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3d5d90bae3c6fb7ea34da968c9f23070e8440edb827a28b242580e0108110b14", size = 3180952, upload-time = "2026-08-30T21:42:03.918Z" },
++    { url = "https://files.pythonhosted.org/packages/d9/cc/a8cdeaa64db2e914f3475551b19ea2a6187b5458b50eac707e10f1bcf9d7/rapidfuzz-3.14.6-cp311-cp311-manylinux_2_39_riscv64.whl", hash = "sha256:d6b58daadbe6974884ec39aee30cfb8bd2e126f8d03503f0069f70d5e84656a3", size = 1485205, upload-time = "2026-08-30T21:42:05.659Z" },
++    { url = "https://files.pythonhosted.org/packages/09/4e/6394e8d79088124bf39a8103ac2ae166a3f62ffc67b51c4e869dfe38b6d1/rapidfuzz-3.14.6-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:ab4386ef7c2cb3e5eb46e815be49715dfcd301bb9f0a431f18da7aa0007de54f", size = 2415347, upload-time = "2026-08-30T21:42:07.847Z" },
++    { url = "https://files.pythonhosted.org/packages/f0/2e/92acf13a03c45884aabe9d637c620f5b7806e56bd6f6f8d8016f95614722/rapidfuzz-3.14.6-cp311-cp311-musllinux_1_2_ppc64le.whl", hash = "sha256:33a2f7faedaa3608c4876c41b448fc786d54e6cd7c6e732f7de466319b5a73c2", size = 2819438, upload-time = "2026-08-30T21:42:09.788Z" },
++    { url = "https://files.pythonhosted.org/packages/95/54/3ed4286d9ebf0b623b021970a46d7befa053dd09c85cd213bfb2ad2a0bbc/rapidfuzz-3.14.6-cp311-cp311-musllinux_1_2_riscv64.whl", hash = "sha256:adb160a100f6122aa45c78d686e198da3f9e815d4182e0c4fe730608479f7f9c", size = 2521065, upload-time = "2026-08-30T21:42:11.923Z" },
++    { url = "https://files.pythonhosted.org/packages/6a/ff/ae8ecf60ce25eab3accfe5a0c9ba6499b02c5e2ab03ee9defdf5475eb4e7/rapidfuzz-3.14.6-cp311-cp311-musllinux_1_2_s390x.whl", hash = "sha256:ad60297c001d15af24338440bca85dfee8710e9e3222733c906b33e89d986166", size = 3319384, upload-time = "2026-08-30T21:42:14.191Z" },
++    { url = "https://files.pythonhosted.org/packages/4a/1d/d39dfc6cdc5c1d0452d4af563c678f2d5821f0df306bc3ab9502f3555690/rapidfuzz-3.14.6-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:3d5b1cfa67bbe6239a643bca1d986f8a07e0a045286c674946e1648c132baa46", size = 4297470, upload-time = "2026-08-30T21:42:16.667Z" },
++    { url = "https://files.pythonhosted.org/packages/1b/f6/0a64983c5cf5b2ce8cf2ce4fc54ecd6b5ee6cd6a3af8b870657f28e31a07/rapidfuzz-3.14.6-cp311-cp311-win32.whl", hash = "sha256:46ddb42af4cad3ac9d5e0c97ee1e687500c529a1ad5cbf9c949ce35f6edd4537", size = 1902086, upload-time = "2026-08-30T21:42:18.576Z" },
++    { url = "https://files.pythonhosted.org/packages/41/72/638db21d63041ba17c4ed482a8cd1fe6dc4d90bc84b2a28aaccc2611ff84/rapidfuzz-3.14.6-cp311-cp311-win_amd64.whl", hash = "sha256:737a57cbca3e5c16decac86e205727bcd4b99c52f77c48bb44123078c5cd9a7a", size = 1738042, upload-time = "2026-08-30T21:42:20.427Z" },
++    { url = "https://files.pythonhosted.org/packages/10/f7/d0fb82451c1f0c701a742939120b32a092ac64bbacf8bf8fa21d61fc89e7/rapidfuzz-3.14.6-cp311-cp311-win_arm64.whl", hash = "sha256:19c1cda8198cc57ffd4ff69a1c02cbe4297e9ca7b506bca03ec584da0a9fe1ff", size = 1190829, upload-time = "2026-08-30T21:42:22.322Z" },
++    { url = "https://files.pythonhosted.org/packages/03/d2/5a7646b185a61400220e4783d23461c1e864a9ee82ba443b18c218e2364b/rapidfuzz-3.14.6-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:b46cecf27025e7a934332ade033e6a394da8a493f19fa1d835e3b2968a4ff7da", size = 1965178, upload-time = "2026-08-30T21:42:24.164Z" },
++    { url = "https://files.pythonhosted.org/packages/8b/72/10fc4e414eeed7963e2f1c315c731cb68196f0478cb244c78a21f5ce8662/rapidfuzz-3.14.6-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:1901414b135afb1a7f4b1ef940b95523b49cc5642aecf02af740f37567e98137", size = 1248230, upload-time = "2026-08-30T21:42:26.088Z" },
++    { url = "https://files.pythonhosted.org/packages/39/e9/0794043c1a0af09cacdbb6a9e8b9b2079cdf73337e7c29b4a9f117415bb9/rapidfuzz-3.14.6-cp312-cp312-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:96a548979cd939b2c69358a0f5088a408524fbf7454f04bf90939fa971e64310", size = 1380396, upload-time = "2026-08-30T21:42:27.97Z" },
++    { url = "https://files.pythonhosted.org/packages/2f/73/9218cf4424ab86260ee88ebdb612c5ed4d9bfd6b6d1e2f3c3bf4599d13bf/rapidfuzz-3.14.6-cp312-cp312-manylinux_2_26_ppc64le.manylinux_2_28_ppc64le.whl", hash = "sha256:b22ef7e5e2341efc6216b666491022027b984e5aef93446064742f43f3c1d926", size = 1674037, upload-time = "2026-08-30T21:42:29.754Z" },
++    { url = "https://files.pythonhosted.org/packages/a1/f5/bad528b6dfc608a48838508f270c79332ab05592703c9a46504ba95e9eab/rapidfuzz-3.14.6-cp312-cp312-manylinux_2_26_s390x.manylinux_2_28_s390x.whl", hash = "sha256:f0d2d95c787d812b9106cfbcb94ad37a49f59df9287e00a75eb61afc246e8759", size = 2722897, upload-time = "2026-08-30T21:42:31.737Z" },
++    { url = "https://files.pythonhosted.org/packages/13/da/49ab137f788a0e03e872d4c6b3d5c9c6c6bed4e4ccea381f69c4d186341b/rapidfuzz-3.14.6-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:0debb5f43662ea84d2f0228a0c7407ff647f9c3d13f3b692efff0cde46eebce0", size = 3168023, upload-time = "2026-08-30T21:42:33.663Z" },
++    { url = "https://files.pythonhosted.org/packages/59/33/81ca664a15194b8b4a7e863b534e36c057724f9709c7781e9400d0edf024/rapidfuzz-3.14.6-cp312-cp312-manylinux_2_39_riscv64.whl", hash = "sha256:1d253e1fe44648242a0029b42ba23adf238ed2a7eb3d8ed0a03731a23f074ae0", size = 1474666, upload-time = "2026-08-30T21:42:35.5Z" },
++    { url = "https://files.pythonhosted.org/packages/87/eb/b16f9f8cc255c8dc7c0d7712aa7e7c12a6fd85c8b2b56665f2a24222a941/rapidfuzz-3.14.6-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:e06c6050c9bf6cd72305e3e6a293918b2b92cf2a067007585a53898624902e3c", size = 2402289, upload-time = "2026-08-30T21:42:37.309Z" },
++    { url = "https://files.pythonhosted.org/packages/4a/73/eaa1ca89f6ab12c0fe7f943226ce4ad1d2c67eb281dfd706279771fcff5a/rapidfuzz-3.14.6-cp312-cp312-musllinux_1_2_ppc64le.whl", hash = "sha256:d85a6e9180e53cde95c95dfeb05a2ac94ead4d9d803a8fd186d2719a678b8483", size = 2788332, upload-time = "2026-08-30T21:42:39.412Z" },
++    { url = "https://files.pythonhosted.org/packages/5d/ad/db927fbe23f621dd292a6332a19822703084617c0281a88156a8c138d4e0/rapidfuzz-3.14.6-cp312-cp312-musllinux_1_2_riscv64.whl", hash = "sha256:35db2670f69fa3a4eb4741055581477ff92f2cf39e7e06f43ebcb97c2192fe7c", size = 2510540, upload-time = "2026-08-30T21:42:41.629Z" },
++    { url = "https://files.pythonhosted.org/packages/2d/b2/8e9012968fab837babe1292edcbe1c972605f5b3af19c7fcac2ded731d39/rapidfuzz-3.14.6-cp312-cp312-musllinux_1_2_s390x.whl", hash = "sha256:f9d93e5424d1e4c103b57906b8beba270e680afda3ffdff7ea3bc6173b37083c", size = 3299876, upload-time = "2026-08-30T21:42:43.803Z" },
++    { url = "https://files.pythonhosted.org/packages/19/99/799ce99328ea97fe5d7510048ffea148b8ad4a838366f908691be52342a5/rapidfuzz-3.14.6-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:f9b0a501f37fb852c54469375baa25874246b3bbc8b6e21fb4cd186a32335868", size = 4277032, upload-time = "2026-08-30T21:42:46.08Z" },
++    { url = "https://files.pythonhosted.org/packages/07/8a/995b4746c5bc1f561e64de1fa546927183fec7a369fe988716ef394a6d0a/rapidfuzz-3.14.6-cp312-cp312-win32.whl", hash = "sha256:9e974251a9833791bc557b46f975676a56c2d58946f795cd2964b095496dfdcc", size = 1887051, upload-time = "2026-08-30T21:42:48.265Z" },
++    { url = "https://files.pythonhosted.org/packages/84/c4/12f01df5778227c8655fcd9b429fc001d43270f5d8d154edc9066bab1de3/rapidfuzz-3.14.6-cp312-cp312-win_amd64.whl", hash = "sha256:cfca36e4612208875e08611a779164b6cb8900ab8bbd3d82d4cfdfae9efbfac9", size = 1731992, upload-time = "2026-08-30T21:42:50.211Z" },
++    { url = "https://files.pythonhosted.org/packages/19/8d/92217f0bc81ec458b4134ad53714b1be0cd3be21494227d73510b06467d6/rapidfuzz-3.14.6-cp312-cp312-win_arm64.whl", hash = "sha256:96bbd5a1c67d135334d02fae74f1d933fdda204ea03d544a59dab6b1cbfbf565", size = 1186693, upload-time = "2026-08-30T21:42:52.63Z" },
++    { url = "https://files.pythonhosted.org/packages/08/9a/7d4949406e2d391e160ead12036bba05e7c90e09bba77a782d33e7e6a1b0/rapidfuzz-3.14.6-pp311-pypy311_pp73-macosx_10_15_x86_64.whl", hash = "sha256:0844066900cdc9909ce4ab4fb5ba1d8e0c021252d770f2ea476f3443df1d22ef", size = 1912210, upload-time = "2026-08-30T21:45:33.653Z" },
++    { url = "https://files.pythonhosted.org/packages/7c/00/a1a077f5cf90c9fa13b28c721f931529ad02748d418d7750590a388832a9/rapidfuzz-3.14.6-pp311-pypy311_pp73-macosx_11_0_arm64.whl", hash = "sha256:1398bd2c197b79bfc40b615999fd3599dc60265fdd5b59edc18156ae048c4cde", size = 1209219, upload-time = "2026-08-30T21:45:36.035Z" },
++    { url = "https://files.pythonhosted.org/packages/48/69/a573c2e5e1b1a4f19e98a8fb3f6a792a44f5b8a067895a2654890ffd35a4/rapidfuzz-3.14.6-pp311-pypy311_pp73-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e2fc748d1fde4109e5d0dab27f1e61f53b3136a235dfee5a4fb579da44808b6a", size = 1361237, upload-time = "2026-08-30T21:45:38.582Z" },
++    { url = "https://files.pythonhosted.org/packages/ea/0b/375ebdfc4ca149e23793bb6b72461954ec64d0acbb826030787e88b90ff3/rapidfuzz-3.14.6-pp311-pypy311_pp73-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:b42536675c930cb76b7998bfc4d8e59cb35d8df47f2103020265743b6b2ccd2a", size = 3136631, upload-time = "2026-08-30T21:45:41.426Z" },
++    { url = "https://files.pythonhosted.org/packages/55/56/799accc99532ecaaa2c1d04c7e594d6bb8f1afdddc327389c61196741cb8/rapidfuzz-3.14.6-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:1e6911e3a14971719ddc35af98f181d2e5369ab273a5a3488ab7685d23c31ad5", size = 1722739, upload-time = "2026-08-30T21:45:44.301Z" },
++]
++
+ [[package]]
+ name = "readability-lxml"
+ version = "0.8.4.1"
+@@ -3175,8 +3220,8 @@ name = "secretstorage"
+ version = "3.5.0"
+ source = { registry = "https://pypi.org/simple" }
+ dependencies = [
+-    { name = "cryptography" },
+-    { name = "jeepney" },
++    { name = "cryptography", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
++    { name = "jeepney", marker = "sys_platform != 'emscripten' and sys_platform != 'win32'" },
+ ]
+ sdist = { url = "https://files.pythonhosted.org/packages/1c/03/e834bcd866f2f8a49a85eaff47340affa3bfa391ee9912a952a1faa68c7b/secretstorage-3.5.0.tar.gz", hash = "sha256:f04b8e4689cbce351744d5537bf6b1329c6fc68f91fa666f60a380edddcd11be", size = 19884, upload-time = "2025-11-23T19:02:53.191Z" }
+ wheels = [

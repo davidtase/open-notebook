@@ -1,3 +1,4 @@
+import asyncio
 import json
 from typing import AsyncGenerator, List
 
@@ -11,6 +12,7 @@ from api.models import (
     ChunkSearchRequest,
     ChunkSearchResponse,
     ChunkSearchResult,
+    CitationVerifyRequest,
     SearchRequest,
     SearchResponse,
 )
@@ -28,7 +30,8 @@ from open_notebook.exceptions import (
     OpenNotebookError,
 )
 from open_notebook.graphs.ask import graph as ask_graph
-from open_notebook.utils.retrieval import retrieve_chunks
+from open_notebook.utils.citations import MessageCitations, build_citations
+from open_notebook.utils.retrieval import load_chunks, retrieve_chunks
 
 router = APIRouter()
 
@@ -133,6 +136,36 @@ async def search_chunks(request: ChunkSearchRequest):
         ],
         timings_ms=result.timings_ms,
         mode_used=result.mode_used,
+    )
+
+
+@router.post("/search/citations/verify", response_model=MessageCitations)
+async def verify_citations(request: CitationVerifyRequest):
+    """Run the chat citation check (F4) on a given answer and chunks.
+
+    Chunks are labelled ``P1..Pn`` in the given order. Deterministic (no
+    LLM); for testing and evaluation of the quote parser and verifier.
+    """
+    if not request.answer.strip():
+        raise InvalidInputError("answer must not be empty")
+    ids = [
+        cid if cid.startswith("source_embedding:") else f"source_embedding:{cid}"
+        for cid in request.chunk_ids
+        if cid.strip()
+    ]
+    if not ids:
+        raise InvalidInputError("chunk_ids must not be empty")
+    try:
+        chunks = await load_chunks(ids)
+    except Exception as e:
+        logger.warning(f"Citation verify chunk lookup failed: {e!r}")
+        chunks = []
+    if not chunks:
+        raise InvalidInputError("no chunk found for chunk_ids")
+    labeled = [(f"P{i}", c) for i, c in enumerate(chunks, start=1)]
+    # CPU work (fuzzy match): off the event loop so other requests keep going
+    return await asyncio.to_thread(
+        build_citations, request.answer, chunks, labeled=labeled
     )
 
 

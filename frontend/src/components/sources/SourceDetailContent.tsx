@@ -67,6 +67,17 @@ import { toast } from 'sonner'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { SourceInsightDialog } from '@/components/sources/SourceInsightDialog'
 import { NotebookAssociations } from '@/components/sources/NotebookAssociations'
+import {
+  CitationTarget,
+  sameSourceId,
+  useCitationHighlightStore,
+} from '@/lib/stores/citation-highlight-store'
+import {
+  applyHighlight,
+  clearHighlight,
+  findTextRange,
+  scrollRangeIntoView,
+} from '@/lib/utils/text-highlight'
 
 interface SourceDetailContentProps {
   sourceId: string
@@ -161,6 +172,57 @@ function SourceDetailContentInner({
 
   useEffect(() => () => insightPollingRef.current?.abort(), [])
   useEffect(() => () => embedPollingRef.current?.abort(), [])
+
+  // F4: a chat citation chip clicked for this source -> Content tab, "Cited
+  // passage" callout, quote highlighted + scrolled to in the document.
+  // The store target is consumed into local state (store cleared at once), so
+  // it never outlives this view and StrictMode's effect re-run can't drop it.
+  const storeTarget = useCitationHighlightStore((s) => s.target)
+  const clearCitation = useCitationHighlightStore((s) => s.clear)
+  const incomingTarget =
+    storeTarget && sameSourceId(storeTarget.sourceId, sourceId) ? storeTarget : null
+  const [activeTab, setActiveTab] = useState('content')
+  const [citationTarget, setCitationTarget] = useState<CitationTarget | null>(null)
+  const [quoteNotInView, setQuoteNotInView] = useState(false)
+  // State, not a ref: the Content tab remounts its document after the tab
+  // switch effects ran, and the highlight must be applied again then (B26).
+  const [documentRoot, setDocumentRoot] = useState<HTMLDivElement | null>(null)
+  const fullText = source?.full_text
+  const noContentText = t('sources.noContent')
+  // One element per text: MarkdownRenderer rebuilds its DOM on every render,
+  // which would empty the highlighted range (B26).
+  const documentBody = useMemo(
+    () => <MarkdownRenderer>{fullText || noContentText}</MarkdownRenderer>,
+    [fullText, noContentText]
+  )
+  if (incomingTarget && incomingTarget !== citationTarget) {
+    // New target: show the Content tab (render-time update, no effect loop)
+    setCitationTarget(incomingTarget)
+    setActiveTab('content')
+    setQuoteNotInView(false)
+  }
+  useEffect(() => {
+    if (incomingTarget) clearCitation(sourceId)
+  }, [incomingTarget, clearCitation, sourceId])
+  useEffect(() => () => clearHighlight(), [])
+  useEffect(() => {
+    if (!citationTarget || activeTab !== 'content' || !fullText || !documentRoot) return
+    const range = findTextRange(documentRoot, citationTarget.quote || citationTarget.passage)
+    if (range) {
+      applyHighlight(range)
+      scrollRangeIntoView(range)
+    } else {
+      clearHighlight()
+    }
+    const frame = requestAnimationFrame(() => setQuoteNotInView(!range))
+    // Again once the dialog has opened: its auto-focus scrolls back to the top.
+    const timer = range ? setTimeout(() => scrollRangeIntoView(range), 450) : undefined
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(timer)
+      clearHighlight()
+    }
+  }, [citationTarget, activeTab, fullText, documentRoot])
 
   const createInsight = async () => {
     if (!selectedTransformation) {
@@ -584,7 +646,7 @@ function SourceDetailContentInner({
 
       {/* Tabs Content */}
       <div className="flex-1 overflow-y-auto">
-        <Tabs defaultValue="content" className="w-full">
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <TabsList className="w-full sticky top-0 z-10 bg-card">
             <TabsTrigger value="content">{t('sources.content')}</TabsTrigger>
             <TabsTrigger value="insights">
@@ -634,9 +696,16 @@ function SourceDetailContentInner({
                   )}
                 </div>
               )}
-              <MarkdownRenderer>
-                {source.full_text || t('sources.noContent')}
-              </MarkdownRenderer>
+              {citationTarget && (
+                <CitedPassageCallout
+                  target={citationTarget}
+                  title={t('sources.citedPassage')}
+                  note={quoteNotInView ? t('sources.quoteNotInView') : null}
+                />
+              )}
+              <div ref={setDocumentRoot}>
+                {documentBody}
+              </div>
             </section>
           </TabsContent>
 
@@ -940,6 +1009,51 @@ function SourceDetailContentInner({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+    </div>
+  )
+}
+
+/** The passage a chat citation came from, quote marked (exact source text). */
+function CitedPassageCallout({
+  target,
+  title,
+  note,
+}: {
+  target: CitationTarget
+  title: string
+  note: string | null
+}) {
+  const markRef = useRef<HTMLElement>(null)
+  // Server offsets count code points; JS strings count UTF-16 units, which
+  // differ after characters like the math italic x (U+1D465).
+  const chars = Array.from(target.passage)
+  const hasSpan =
+    typeof target.start === 'number' &&
+    typeof target.end === 'number' &&
+    target.start >= 0 &&
+    target.end > target.start &&
+    target.end <= chars.length
+  const start = hasSpan ? (target.start as number) : 0
+  const end = hasSpan ? (target.end as number) : chars.length
+  useEffect(() => {
+    markRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [target])
+  return (
+    <div
+      className="mb-5 rounded-md border-l-2 border-teal bg-excerpt-wash px-4 py-3"
+      data-testid="cited-passage"
+    >
+      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-teal">
+        {title}
+      </p>
+      <p className="max-h-48 overflow-y-auto whitespace-pre-wrap text-sm leading-6">
+        {chars.slice(0, start).join('')}
+        <mark ref={markRef} className="citation">
+          {chars.slice(start, end).join('')}
+        </mark>
+        {chars.slice(end).join('')}
+      </p>
+      {note && <p className="mt-2 text-xs text-muted-foreground">{note}</p>}
     </div>
   )
 }

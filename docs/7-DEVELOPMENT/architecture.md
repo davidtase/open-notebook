@@ -84,7 +84,7 @@ Notebook chat's passage search (`open_notebook/utils/retrieval.py`, [ADR-014](de
 |---|---|---|
 | `source.py` | `process_source` command | `content_process` (content-core extraction) → `save_source` → `transform_content` (one branch per requested transformation). Embedding is a separate `embed_source` job |
 | `transformation.py` | `run_transformation` command, `POST /api/transformations/execute` | One node: apply a transformation prompt to a source |
-| `chat.py` | `api/routers/chat.py` | One node, checkpointed in SQLite (notebook chat); token-streamed as SSE (`/chat/execute/stream`), sync `/chat/execute` kept. Passages for `"search"` sources are retrieved per turn before the graph runs (`state["retrieved"]`) |
+| `chat.py` | `api/routers/chat.py` | One node, checkpointed in SQLite (notebook chat); token-streamed as SSE (`/chat/execute/stream`), sync `/chat/execute` kept. Passages for `"search"` sources are retrieved per turn before the graph runs (`state["retrieved"]`, labelled `P1..Pn`); such turns run at temperature 0, answer quote-first, and after the turn `build_citations` verifies the quotes and saves them on the AI message (`additional_kwargs["citations"]`, [ADR-015](decisions/ADR-015-chat-span-citations.md)) |
 | `source_chat.py` | `api/routers/source_chat.py` | One node, checkpointed in SQLite, token-streamed as SSE |
 | `ask.py` | `POST /api/search/ask` | Search strategy → one answer per search (parallel) → final answer, streamed as SSE |
 | `prompt.py` | `api/routers/notes.py` | One node: generate a note title |

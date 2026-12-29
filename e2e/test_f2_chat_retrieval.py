@@ -109,7 +109,12 @@ def test_check6_9_search_turn_and_follow_up(api: httpx.Client, session: str):
     assert sum(1 for e in ev if e["type"] == "ai_message") >= 20
     assert ev[-1] == {"type": "complete"}
     assert t1["first_ai"] is not None and t1["first_ai"] <= 5.0, t1["first_ai"]
-    assert f"[{SRC}]" in t1["text"]
+    # F4: search turns answer quote-first with passage labels; the citations
+    # event maps the quotes back to the source.
+    cit = next((e for e in ev if e["type"] == "citations"), None)
+    assert re.search(r"<quotes>\s*\[\d+\]\s*P\d+", t1["text"]) or (
+        cit and any(q.get("source_id") == SRC for q in cit["quotes"])
+    ), t1["text"][:600]
     assert t1["prompt_tokens"] <= 8000, t1["prompt_tokens"]
 
     t2 = _turn(session, Q2, ctx)

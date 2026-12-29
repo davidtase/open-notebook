@@ -1,6 +1,6 @@
 'use client'
 
-import { memo, useCallback, useState, useRef, useEffect, useId } from 'react'
+import { memo, useCallback, useMemo, useState, useRef, useEffect, useId } from 'react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -19,6 +19,9 @@ import { ContextIndicator } from '@/components/common/ContextIndicator'
 import { SessionManager } from '@/components/sources/SessionManager'
 import { MessageActions } from '@/components/sources/MessageActions'
 import { convertReferencesToCompactMarkdown, createCompactReferenceLinkComponent } from '@/lib/utils/source-references'
+import { parseCitedAnswer, stripBareMarkers, toPlainCitedText } from '@/lib/utils/cited-answer'
+import { CitedAnswer } from '@/components/chat/CitedAnswer'
+import type { MessageCitations } from '@/lib/types/api'
 import { useModalManager } from '@/lib/hooks/use-modal-manager'
 import { toast } from 'sonner'
 import { useTranslation } from '@/lib/hooks/use-translation'
@@ -86,6 +89,12 @@ export function ChatPanel({
   const scrollAreaRef = useRef<HTMLDivElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const { openModal } = useModalManager()
+
+  // First quote-first (F4) answer; later legacy answers drop bare [n] (B20)
+  const firstQuoteTurn = useMemo(
+    () => messages.findIndex((m) => m.type === 'ai' && (!!m.citations || isQuoteFirst(m.content))),
+    [messages]
+  )
 
   // Stable reference-click handler so memoized messages don't re-render on
   // composer keystrokes (which no longer re-render this component at all, since
@@ -176,12 +185,13 @@ export function ChatPanel({
                 <p className="text-xs mt-2">{t('chat.askQuestions')}</p>
               </div>
             ) : (
-              messages.map((message) => (
+              messages.map((message, index) => (
                 <ChatMessage
                   key={message.id}
                   message={message}
                   notebookId={notebookId}
                   onReferenceClick={handleReferenceClick}
+                  afterQuoteTurn={firstQuoteTurn >= 0 && index > firstQuoteTurn}
                 />
               ))
             )}
@@ -346,13 +356,17 @@ interface ChatMessageProps {
   message: SourceChatMessage
   notebookId?: string
   onReferenceClick: (type: string, id: string) => void
+  /** An earlier answer in this session was quote-first (F4) */
+  afterQuoteTurn?: boolean
 }
 
 const ChatMessage = memo(function ChatMessage({
   message,
   notebookId,
-  onReferenceClick
+  onReferenceClick,
+  afterQuoteTurn = false
 }: ChatMessageProps) {
+  const { t } = useTranslation()
   return (
     <div
       className={`flex gap-3 ${
@@ -377,7 +391,9 @@ const ChatMessage = memo(function ChatMessage({
           {message.type === 'ai' ? (
             <AIMessageContent
               content={message.content}
+              citations={message.citations}
               onReferenceClick={onReferenceClick}
+              afterQuoteTurn={afterQuoteTurn}
             />
           ) : (
             <p className="text-sm break-all">{message.content}</p>
@@ -385,7 +401,11 @@ const ChatMessage = memo(function ChatMessage({
         </div>
         {message.type === 'ai' && (
           <MessageActions
-            content={message.content}
+            content={
+              afterQuoteTurn && !message.citations && !isQuoteFirst(message.content)
+                ? stripBareMarkers(message.content)
+                : toPlainCitedText(message.content, message.citations, t('chat.quotes'))
+            }
             notebookId={notebookId}
           />
         )}
@@ -401,17 +421,41 @@ const ChatMessage = memo(function ChatMessage({
   )
 })
 
-// Helper component to render AI messages with clickable references
-function AIMessageContent({
+function isQuoteFirst(content: string): boolean {
+  return /<quotes>/i.test(content)
+}
+
+// Helper component to render AI messages with clickable references.
+// Quote-first answers (notebook chat on searched passages, F4) get citation
+// chips; everything else keeps the legacy [source:x] -> [n] rendering.
+export function AIMessageContent({
   content,
-  onReferenceClick
+  citations,
+  onReferenceClick,
+  afterQuoteTurn = false
 }: {
   content: string
+  citations?: MessageCitations | null
   onReferenceClick: (type: string, id: string) => void
+  /** Legacy answer after quote-first turns: drop copied bare [n] (B20) */
+  afterQuoteTurn?: boolean
 }) {
   const { t } = useTranslation()
+  const parsed = parseCitedAnswer(content)
+  if (parsed.hasBlock || citations) {
+    return (
+      <CitedAnswer
+        parsed={parsed}
+        citations={citations}
+        onReferenceClick={onReferenceClick}
+      />
+    )
+  }
   // Convert references to compact markdown with numbered citations
-  const markdownWithCompactRefs = convertReferencesToCompactMarkdown(content, t('common.references'))
+  const markdownWithCompactRefs = convertReferencesToCompactMarkdown(
+    afterQuoteTurn ? stripBareMarkers(content) : content,
+    t('common.references')
+  )
 
   // Create custom link component for compact references
   const LinkComponent = createCompactReferenceLinkComponent(onReferenceClick)

@@ -26,7 +26,7 @@ New AI code in app:
 
 GPU budget (1x MI210 64GB):
 - Gemma 26B bf16 ≈ 48 GiB weights + KV 7.29 GiB (199k tok) + HIP graphs 0.18 GiB, util 0.92 → ~5 GB left. Decode ~74 tok/s batch 1.
-- Rest CPU by default: embed, rerank, ASR, TTS, NLI verifier.
+- Rest CPU by default: embed, rerank, ASR, TTS.
 - Want extra GPU model → measure free VRAM (`ops/stack.sh gpu`). No fit → CPU, or time-swap (stop llm, run, start llm). Never second GPU.
 
 Never: fine-tune, cloud AI key, Claude doing app AI work.

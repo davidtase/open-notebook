@@ -121,6 +121,19 @@ class ChunkSearchResponse(BaseModel):
     mode_used: str
 
 
+class CitationVerifyRequest(BaseModel):
+    answer: str = Field(
+        ...,
+        max_length=20000,
+        description='Answer text with a <quotes> block ([n] P1 "quote" lines)',
+    )
+    chunk_ids: List[str] = Field(
+        ...,
+        max_length=20,
+        description="source_embedding ids; labelled P1..Pn in this order",
+    )
+
+
 class AskRequest(NotebookScopeMixin):
     question: str = Field(..., description="Question to ask the knowledge base")
     strategy_model: str = Field(..., description="Model ID for query strategy")

@@ -43,14 +43,20 @@ export interface ReferenceData {
  * @param text - Text containing references
  * @returns Array of parsed references
  */
+// Match pattern: (source_insight|insight|note|source):alphanumeric_id
+// This handles references both inside and outside brackets.
+// `insight:` is accepted as an alias for `source_insight` — some models emit the
+// short form — and normalized below so all downstream rendering (icon, link,
+// click handler) treats it identically. Keep `source_insight` first in the
+// alternation so it wins over the `insight` alias.
+// B14: a passage suffix the model copied from older chat prompts —
+// `source:x#33`, `[source:x, passage 33]`, `[source:x, passage 25, 60]` — is
+// part of the match (swallowed), so no stray "passage N" text is left.
+const REFERENCE_PATTERN =
+  /(source_insight|insight|note|source):([a-zA-Z0-9_]+)(?:#\d+)?(?:,\s*passages?\s*\d+(?:\s*,\s*\d+)*)?/g
+
 export function parseSourceReferences(text: string): ParsedReference[] {
-  // Match pattern: (source_insight|insight|note|source):alphanumeric_id
-  // This handles references both inside and outside brackets.
-  // `insight:` is accepted as an alias for `source_insight` — some models emit the
-  // short form — and normalized below so all downstream rendering (icon, link,
-  // click handler) treats it identically. Keep `source_insight` first in the
-  // alternation so it wins over the `insight` alias.
-  const pattern = /(source_insight|insight|note|source):([a-zA-Z0-9_]+)/g
+  const pattern = new RegExp(REFERENCE_PATTERN.source, 'g')
   const matches: ParsedReference[] = []
 
   let match
@@ -62,7 +68,7 @@ export function parseSourceReferences(text: string): ParsedReference[] {
     matches.push({
       type,
       id,
-      originalText: match[0],
+      originalText: `${rawType}:${id}`,
       startIndex: match.index,
       endIndex: pattern.lastIndex
     })
@@ -179,7 +185,7 @@ export function convertSourceReferences(
 export function convertReferencesToMarkdownLinks(text: string): string {
   // Step 1: Find ALL references using simple greedy pattern.
   // `insight:` is accepted as an alias for `source_insight` and normalized below.
-  const refPattern = /(source_insight|insight|note|source):([a-zA-Z0-9_]+)/g
+  const refPattern = new RegExp(REFERENCE_PATTERN.source, 'g')
   const references: Array<{ type: string; id: string; index: number; length: number }> = []
 
   let match

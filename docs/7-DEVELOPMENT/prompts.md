@@ -44,6 +44,10 @@ Watch the loose truthiness (`{% if var %}` is false for empty string/list) and t
 
 Response-generating templates (ask, chat) state the citation rules — `[source:id]`, `[note:id]`, `[insight:id]`, "do not make up document IDs" — **multiple times, with inline examples**. LLMs hallucinate citations without this; repetition + examples measurably reduces it. Keep the repetition when editing these templates.
 
+## Pattern: quote-first answers on retrieved passages (chat)
+
+When notebook chat searched passages for the turn (`retrieved` set, [ADR-015](decisions/ADR-015-chat-span-citations.md)), `chat/system.jinja` shows them as `## Title [source:x]` + `[P1]`, `[P2]`… (short per-turn labels from `label_passages`, no chunk ids or "passage N" — the model copied those into citations) and adds an `# ANSWER FORMAT` section: first a `<quotes>` block of `[n] Pk "exact quote"` lines, then the answer citing `[n]`, with a fake-passage example. The CITING INSTRUCTIONS gain one line pointing to that format; the `[source:id]` rules stay for the other context. `open_notebook/utils/citations.py` parses the same format (keep the regexes in sync with `frontend/src/lib/utils/cited-answer.ts`). The wording was tuned in `.agents/plans/F4-spike/`; re-run a spike before rewording it.
+
 ## Pattern: format-instructions delegation
 
 Templates expose an `{{ format_instructions }}` slot filled by the caller's OutputParser. Output format evolves in Python (Pydantic models) without touching the template. If the placeholder is missing, the parser is silently ignored — check for it when adding structured output.

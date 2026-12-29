@@ -154,11 +154,55 @@ export interface SourceChatSession extends BaseChatSession {
   model_override?: string
 }
 
+// F4: verified quotes of a notebook chat answer built on retrieved passages
+export type CitationQuoteStatus = 'verified' | 'fuzzy' | 'not_found' | 'unknown_passage'
+
+export interface CitationQuote {
+  n: number
+  /** Label of the passage the quote was matched to (P3) */
+  label?: string | null
+  /** Passage reference as written by the model */
+  ref: string
+  source_id?: string | null
+  chunk_id?: string | null
+  order?: number | null
+  /** Quote as written by the model */
+  quote: string
+  /** Exact slice of the passage content (passage.content[start:end]) */
+  verbatim?: string | null
+  start?: number | null
+  end?: number | null
+  score: number
+  status: CitationQuoteStatus
+  remapped: boolean
+}
+
+export interface CitationPassage {
+  label: string
+  chunk_id: string
+  source_id: string
+  source_title?: string | null
+  order?: number | null
+  content: string
+}
+
+export interface MessageCitations {
+  version: number
+  quotes: CitationQuote[]
+  passages: Record<string, CitationPassage>
+  /** Body marker k -> quote n (lenient rule, see cited-answer.ts) */
+  marker_map: Record<string, number>
+  unresolved_markers: number[]
+  body_offset: number
+  timings_ms: Record<string, number>
+}
+
 export interface SourceChatMessage {
   id: string
   type: 'human' | 'ai'
   content: string
   timestamp?: string
+  citations?: MessageCitations | null
 }
 
 export interface SourceChatContextIndicator {
@@ -206,6 +250,7 @@ export interface NotebookChatMessage {
   type: 'human' | 'ai'
   content: string
   timestamp?: string
+  citations?: MessageCitations | null
 }
 
 export interface NotebookChatSessionWithMessages extends NotebookChatSession {

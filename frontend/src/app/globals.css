@@ -432,6 +432,20 @@
     cursor: pointer !important;
   }
 
+  /* F4: quote of a clicked chat citation in the cited-passage callout. The
+     ::highlight(citation) rule for the document is injected at runtime by
+     src/lib/utils/text-highlight.ts: Turbopack's CSS parser rejects it here
+     (and then fails next/font with a 500 in dev). */
+  mark.citation {
+    background-color: var(--teal-tint);
+    color: inherit;
+    border-bottom: 2px solid var(--teal);
+    border-radius: 2px;
+    padding: 0 1px;
+  }
+
+
+
   /* Remove blockquotes's extra quotes in rendered markdown */
   .prose blockquote p::before,
   .prose blockquote p::after {

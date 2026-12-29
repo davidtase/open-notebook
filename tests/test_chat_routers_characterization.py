@@ -146,6 +146,7 @@ async def test_get_chat_session_message_shapes(mock_get, mock_graph, mock_repo, 
         "type": "human",
         "content": "hello",
         "timestamp": None,
+        "citations": None,
     }
     assert body["messages"][1]["type"] == "ai"
     # Object without type/content falls back to "unknown" / str(msg); the id
@@ -155,6 +156,7 @@ async def test_get_chat_session_message_shapes(mock_get, mock_graph, mock_repo, 
         "type": "unknown",
         "content": "bare-repr",
         "timestamp": None,
+        "citations": None,
     }
 
 
@@ -316,12 +318,14 @@ async def test_get_source_chat_session_happy_path_shapes(
         "type": "human",
         "content": "hello",
         "timestamp": None,
+        "citations": None,
     }
     assert body["messages"][1] == {
         "id": "msg_1",
         "type": "unknown",
         "content": "bare-repr",
         "timestamp": None,
+        "citations": None,
     }
     assert body["context_indicators"] == {
         "sources": ["source:xyz"],

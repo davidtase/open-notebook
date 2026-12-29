@@ -332,8 +332,10 @@ def test_c6_c9_search_turn_and_follow_up(
         assert t["text"].strip()
     assert t1["n_ai"] >= 20, t1["n_ai"]
     assert t1["first_ai"] is not None and t1["first_ai"] <= 5.0, t1["first_ai"]
-    # citation present; exact "[source:x]" form tracked by B14 (xfail below)
-    assert f"[{SRC}" in t1["text"], t1["text"][:400]
+    # citation present: F4 quote-first block + citations event on SRC
+    assert "<quotes>" in t1["text"].lower(), t1["text"][:400]
+    cit = next((e for e in t1["events"] if e["type"] == "citations"), None)
+    assert cit and any(q["source_id"] == SRC for q in cit["quotes"]), cit
     assert t1["prompt_tokens"] <= 8000, t1["prompt_tokens"]
     assert [m["type"] for m in msgs] == ["human", "ai", "human", "ai"]
     assert msgs[1]["content"].strip() and msgs[3]["content"].strip()
@@ -367,12 +369,11 @@ def test_foreign_search_sources_ignored(
     assert FOREIGN not in t["text"] and ORPHAN not in t["text"]
 
 
-@pytest.mark.xfail(
-    strict=True, reason="B14: search answers cite [source:x, passage N] (plan check 6)"
-)
 def test_b14_search_citation_plain_format(api: httpx.Client, evidence_dir: Path):
-    """4 questions, fresh sessions: every source citation is plain [source:x].
-    Model nondeterministic: ~50% of answers use the passage form pre-fix."""
+    """4 questions, fresh sessions: no "passage N" / "#N" inside bracket cites
+    of the answer body. F4: passages are labelled P1..Pn (no chunk order in
+    the prompt) and answers cite [n] quotes; pre-fix ~50% of answers had
+    [source:x, passage N]."""
     ctx = context(api, {SRC: "search"})["context"]
     out = []
     for q in (
@@ -388,11 +389,19 @@ def test_b14_search_citation_plain_format(api: httpx.Client, evidence_dir: Path)
             t = turn(sid, q, ctx)
         finally:
             api.delete(f"/api/chat/sessions/{sid}")
-        out.append(re.findall(r"\[[^\]]*source:[^\]]*\]", t["text"]))
+        body = re.split(r"</quotes>", t["text"], flags=re.I)[-1]
+        out.append(
+            {
+                "q": q,
+                "complete": t["types"][-1] == "complete",
+                "bad_cites": re.findall(r"\[[^\]]*(?:passage\s*\d|#\d)[^\]]*\]", body),
+                "cites": re.findall(r"\[[^\]\n]{1,40}\]", body)[:20],
+            }
+        )
     _log(evidence_dir, "b14-cites", out)
-    for cites in out:
-        assert cites, out
-        assert all(c == f"[{SRC}]" for c in cites), out
+    for o in out:
+        assert o["complete"], out
+        assert not o["bad_cites"], out
 
 
 @pytest.mark.xfail(strict=True, reason="B15: search_sources int -> 500")
@@ -432,7 +441,10 @@ def test_sync_execute_with_search(api: httpx.Client, session: str, evidence_dir:
     )
     assert r.status_code == 200, r.text
     ai = [m for m in r.json()["messages"] if m["type"] == "ai"]
-    assert ai and f"[{SRC}]" in ai[-1]["content"]
+    # F4: search turns answer quote-first; sync execute carries citations too
+    assert ai and "<quotes>" in ai[-1]["content"].lower(), ai[-1]["content"][:300]
+    cit = ai[-1]["citations"]
+    assert cit and any(q["source_id"] == SRC for q in cit["quotes"]), cit
     assert pt <= 8000, pt
 
 

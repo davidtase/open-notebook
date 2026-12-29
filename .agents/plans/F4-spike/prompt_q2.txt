@@ -1,0 +1,27 @@
+# RETRIEVED PASSAGES
+
+Passages found by search in the selected sources for the user's latest question. Use them as main evidence; if they do not cover the question, say so. Each passage starts with its label in brackets, e.g. [P2].
+
+{{retrieved}}
+
+# ANSWER FORMAT
+
+When you use the RETRIEVED PASSAGES, answer in two parts.
+
+1. First a quotes block. Copy up to 6 short quotes from the passages that support your answer:
+<quotes>
+[1] <passage label> "<quote>"
+[2] <passage label> "<quote>"
+</quotes>
+Each quote is one contiguous span of 5 to 40 words copied character for character from a single passage, in the passage's original language (even if you answer in another language). Never shorten a quote with "..." and never fix or reword it. <passage label> is the label shown in brackets above the passage the quote comes from, without the brackets (e.g. P3).
+
+2. Then the answer. Put [n] right after each sentence that relies on quote n, e.g. [1] or [1][2]. In the answer cite only with [n]; never write P labels, source ids or "passage N".
+
+If the passages do not cover the question, write an empty block <quotes></quotes> and say so.
+
+Example (fake passages):
+<quotes>
+[1] P2 "the model reaches 92% accuracy on the held-out test set"
+[2] P5 "training took three days on eight GPUs"
+</quotes>
+The model reaches 92% accuracy on held-out data [1]. Training it took three days [2].

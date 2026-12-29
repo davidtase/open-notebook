@@ -22,3 +22,11 @@
 - F2 spike 2 (50 Q, 3 src): RRF top20 -> mMiniLMv2-L12 MRR 0.697 vs vector 0.630 -> RERANK_MODEL default ON. Model already in HF_HOME=/model; else `HF_HOME=/model /opt/notebook-ops/venv-embed/bin/huggingface-cli download cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`.
 - App reranker env (OPEN_NOTEBOOK_RERANKER_*) comes from ops/env.sh at api start -> restart api after changing RERANK_MODEL. `RERANK_MODEL= ops/stack.sh restart embed` = rerank off (503) test, chat falls back to vector.
 - Playwright not in project venv: `uv run --with playwright python script.py` (chrome channel).
+- F3 spike: Gemma batch job (22k-tok prompts, prefix-cached) cuts concurrent chat decode 68→40 tok/s even at C=1 (C=4 ~18); TTFT unaffected. Fresh plain re-embed vs stored F2 vectors cos mean 0.985 (min 0.94): embed server not bit-stable across batch shape.
+- `huggingface-cli download` gone in venv-embed (prints hf help, exit 1) → `HF_HOME=/model venv-embed/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('<id>')"`.
+- transformers 5 loads checkpoint config dtype (fp16 for MoritzLaurer NLI) on CPU → 10x slow; pass `dtype=torch.float32` (CrossEncoder `model_kwargs={"dtype": torch.float32}`).
+- `pkill -f <pat>` inside a Bash call whose command line contains <pat> kills that shell too (exit 144) → run pkill in its own call.
+- F4 spike: DeBERTa-v3 NLI on CPU slow: 48 pairs@512 xsmall 7 s, base 15-18 s (32 thr); @256 xsmall 3 s.
+- `until ! pgrep -f <pat>` loop: pgrep matches its own shell cmd line → never ends; wait on output file instead.
+- Turbopack dev CSS parser rejects `::highlight()` in globals.css → whole app 500 (next/font 'queries have exactly one entry'). Inject such CSS at runtime (F4 text-highlight.ts).
+- F4 re-spike (P labels, quote-first): T=0.0 verified90 0.81 / v85 0.857, strict compliance 0.70, lenient (label-number markers [7]->P7 quote) 1.00; space-insensitive verify (PDF joined words) lifts live verified share to ~0.89.
